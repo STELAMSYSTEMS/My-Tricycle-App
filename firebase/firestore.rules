@@ -1,0 +1,118 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isVerifiedOnlineDriver() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/driver_profiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/driver_profiles/$(request.auth.uid)).data.is_verified == true &&
+        get(/databases/$(database)/documents/driver_profiles/$(request.auth.uid)).data.is_online == true;
+    }
+
+    // PROFILES
+    match /profiles/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.data.role in ['rider', 'driver'];
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.data.role == resource.data.role
+      ) || (
+        // Allow rating transaction to update only rating_avg / rating_count / updated_at
+        isSignedIn() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rating_avg', 'rating_count', 'updated_at'])
+      );
+    }
+
+    // DRIVER PROFILES
+    match /driver_profiles/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.data.is_verified == false;
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.data.is_verified == resource.data.is_verified
+      );
+    }
+
+    // FARE RULES
+    match /fare_rules/{ruleId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // RIDES
+    match /rides/{rideId} {
+      allow read: if isSignedIn() && (
+        resource.data.rider_id == request.auth.uid ||
+        resource.data.driver_id == request.auth.uid ||
+        isAdmin() ||
+        (resource.data.status == 'requested' && resource.data.driver_id == null && isVerifiedOnlineDriver())
+      );
+
+      allow create: if isSignedIn() &&
+        request.resource.data.rider_id == request.auth.uid &&
+        request.resource.data.driver_id == null &&
+        request.resource.data.status == 'requested';
+
+      allow update: if isAdmin() || (
+        isSignedIn() && (
+          // Rider cancelling before in_progress
+          (resource.data.rider_id == request.auth.uid &&
+            resource.data.status in ['requested', 'accepted', 'arriving'] &&
+            request.resource.data.status == 'cancelled') ||
+          // Verified online driver accepting an open requested ride
+          (resource.data.status == 'requested' &&
+            resource.data.driver_id == null &&
+            isVerifiedOnlineDriver() &&
+            request.resource.data.driver_id == request.auth.uid &&
+            request.resource.data.status == 'accepted') ||
+          // Assigned driver advancing or cancelling
+          (resource.data.driver_id == request.auth.uid &&
+            resource.data.status in ['accepted', 'arriving', 'in_progress'])
+        )
+      );
+
+      // IN-TRIP CHAT SUBCOLLECTION
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/rides/$(rideId)).data.rider_id == request.auth.uid ||
+          get(/databases/$(database)/documents/rides/$(rideId)).data.driver_id == request.auth.uid
+        );
+        allow create: if isSignedIn() &&
+          request.resource.data.sender_id == request.auth.uid &&
+          (
+            get(/databases/$(database)/documents/rides/$(rideId)).data.rider_id == request.auth.uid ||
+            get(/databases/$(database)/documents/rides/$(rideId)).data.driver_id == request.auth.uid
+          );
+      }
+    }
+
+    // RIDE RATINGS
+    match /ride_ratings/{ratingId} {
+      allow read: if isSignedIn() && (
+        resource.data.rater_id == request.auth.uid ||
+        resource.data.ratee_id == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.rater_id == request.auth.uid &&
+        request.resource.data.rater_id != request.resource.data.ratee_id &&
+        request.resource.data.score >= 1 &&
+        request.resource.data.score <= 5;
+    }
+  }
+}
