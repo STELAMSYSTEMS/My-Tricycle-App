@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { APP_CONFIG } from '../lib/config';
 import {
   decodeGooglePolyline,
@@ -6,12 +7,32 @@ import {
 } from '../lib/geo';
 import type { Coordinates, PlaceSelection, RouteEstimate } from '../types/ride';
 
-const NOMINATIM_HEADERS = {
-  Accept: 'application/json',
-  'User-Agent': '9JARide-TricycleApp/1.0',
-};
+// Avoid sending User-Agent on web (triggers CORS preflight failures on Nominatim)
+const NOMINATIM_HEADERS: Record<string, string> =
+  Platform.OS === 'web'
+    ? { Accept: 'application/json' }
+    : {
+        Accept: 'application/json',
+        'User-Agent': '9JARide-TricycleApp/1.0',
+      };
 
 const TRICYCLE_DURATION_FACTOR = 1.15;
+
+export interface PlaceAreaContext {
+  address: string;
+  countryCode?: string;
+  country?: string;
+  state?: string;
+  city?: string;
+}
+
+export interface SearchAreaBias {
+  countryCode?: string;
+  country?: string;
+  state?: string;
+  city?: string;
+  scope?: 'city' | 'state' | 'country';
+}
 
 export interface DistanceMeasurement {
   distanceKm: number;
@@ -46,23 +67,70 @@ interface NominatimSearchResult {
   lon: string;
 }
 
+interface PhotonResponse {
+  features?: Array<{
+    geometry?: { coordinates?: [number, number] };
+    properties?: {
+      name?: string;
+      housenumber?: string;
+      street?: string;
+      district?: string;
+      city?: string;
+      county?: string;
+      state?: string;
+      country?: string;
+      countrycode?: string;
+    };
+  }>;
+}
+
 export async function searchPlaces(
   query: string,
-  near?: Coordinates | null
+  near?: Coordinates | null,
+  areaBias?: SearchAreaBias | null
 ): Promise<PlaceSelection[]> {
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
 
+  const scope = areaBias?.scope ?? 'city';
+  const countryCode = areaBias?.countryCode?.toLowerCase();
+
+  // Build a context-enriched query when searching within city or state
+  const contextParts: string[] = [];
+  if (scope === 'city' && areaBias?.city) contextParts.push(areaBias.city);
+  if ((scope === 'city' || scope === 'state') && areaBias?.state) {
+    contextParts.push(areaBias.state);
+  }
+  if (areaBias?.country) contextParts.push(areaBias.country);
+
+  const lowerQuery = trimmed.toLowerCase();
+  const missingContext = contextParts.filter((p) => !lowerQuery.includes(p.toLowerCase()));
+  const enrichedQuery =
+    missingContext.length > 0 ? `${trimmed}, ${missingContext.join(', ')}` : trimmed;
+
+  const sortByProximity = (items: PlaceSelection[]): PlaceSelection[] => {
+    if (!near) return items;
+    return [...items].sort(
+      (a, b) =>
+        haversineKm(near, { latitude: a.latitude, longitude: a.longitude }) -
+        haversineKm(near, { latitude: b.latitude, longitude: b.longitude })
+    );
+  };
+
+  // 1. Google Places Text Search (native only — Google REST API blocks browser CORS)
   const googleKey = getGoogleApiKey();
-  if (googleKey) {
+  if (googleKey && Platform.OS !== 'web') {
     try {
       const params = new URLSearchParams({
-        query: trimmed,
+        query: enrichedQuery,
         key: googleKey,
       });
+      if (countryCode) {
+        params.set('region', countryCode);
+      }
       if (near) {
         params.set('location', `${near.latitude},${near.longitude}`);
-        params.set('radius', '15000');
+        params.set('radius', scope === 'city' ? '15000' : scope === 'state' ? '60000' : '250000');
       }
 
       const res = await fetch(
@@ -71,9 +139,9 @@ export async function searchPlaces(
       if (res.ok) {
         const json = (await res.json()) as GoogleTextSearchResponse;
         if (json.status === 'OK' && json.results && json.results.length > 0) {
-          return json.results
+          const mapped = json.results
             .filter((item) => item.geometry?.location)
-            .slice(0, 6)
+            .slice(0, 8)
             .map((item) => ({
               address: item.formatted_address
                 ? item.name && !item.formatted_address.startsWith(item.name)
@@ -83,43 +151,104 @@ export async function searchPlaces(
               latitude: item.geometry!.location!.lat,
               longitude: item.geometry!.location!.lng,
             }));
+          return sortByProximity(mapped).slice(0, 6);
         }
       }
     } catch {
-      // Fall back to Nominatim below
+      // Fall through to Photon / Nominatim
     }
   }
 
-  const params = new URLSearchParams({
-    q: trimmed,
-    format: 'json',
-    limit: '6',
-    addressdetails: '1',
-  });
+  // 2. Photon (OpenStreetMap autocomplete API — fast & CORS-friendly on Web + Native)
+  try {
+    const params = new URLSearchParams({
+      q: enrichedQuery,
+      limit: '12',
+    });
+    if (near) {
+      params.set('lat', String(near.latitude));
+      params.set('lon', String(near.longitude));
+    }
 
-  if (near) {
-    const delta = 0.15;
-    params.set(
-      'viewbox',
-      `${near.longitude - delta},${near.latitude + delta},${near.longitude + delta},${near.latitude - delta}`
+    const res = await fetch(`https://photon.komoot.io/api/?${params.toString()}`);
+    if (res.ok) {
+      const json = (await res.json()) as PhotonResponse;
+      const features = json.features ?? [];
+
+      const filtered = features
+        .filter((f) => {
+          const coords = f.geometry?.coordinates;
+          if (!coords || coords.length < 2) return false;
+          if (countryCode && f.properties?.countrycode) {
+            return f.properties.countrycode.toLowerCase() === countryCode;
+          }
+          return true;
+        })
+        .map((f) => {
+          const [lng, lat] = f.geometry!.coordinates!;
+          const p = f.properties ?? {};
+          const streetLine = [p.housenumber, p.street].filter(Boolean).join(' ');
+          const primary = p.name || streetLine || trimmed;
+          const parts = [
+            primary,
+            streetLine && streetLine !== primary ? streetLine : null,
+            p.district,
+            p.city || p.county,
+            p.state,
+            p.country,
+          ].filter(Boolean);
+          return {
+            address: Array.from(new Set(parts)).join(', '),
+            latitude: lat,
+            longitude: lng,
+          };
+        });
+
+      if (filtered.length > 0) {
+        return sortByProximity(filtered).slice(0, 6);
+      }
+    }
+  } catch {
+    // Fall through to Nominatim
+  }
+
+  // 3. Nominatim fallback (single request to respect rate limits)
+  try {
+    const delta = scope === 'city' ? 0.25 : scope === 'state' ? 1.0 : 4.0;
+    const params = new URLSearchParams({
+      q: enrichedQuery,
+      format: 'json',
+      limit: '8',
+      addressdetails: '1',
+    });
+    if (countryCode) {
+      params.set('countrycodes', countryCode);
+    }
+    if (near) {
+      params.set(
+        'viewbox',
+        `${near.longitude - delta},${near.latitude + delta},${near.longitude + delta},${near.latitude - delta}`
+      );
+    }
+
+    const response = await fetch(
+      `https://nominatim.openstreetmap.org/search?${params.toString()}`,
+      { headers: NOMINATIM_HEADERS }
     );
+    if (!response.ok) {
+      return [];
+    }
+
+    const results = (await response.json()) as NominatimSearchResult[];
+    const mapped = results.map((item) => ({
+      address: item.display_name,
+      latitude: Number(item.lat),
+      longitude: Number(item.lon),
+    }));
+    return sortByProximity(mapped).slice(0, 6);
+  } catch {
+    throw new Error('Could not reach address search. Check your internet or tap "Choose on map".');
   }
-
-  const response = await fetch(
-    `https://nominatim.openstreetmap.org/search?${params.toString()}`,
-    { headers: NOMINATIM_HEADERS }
-  );
-
-  if (!response.ok) {
-    throw new Error('Address search is temporarily unavailable');
-  }
-
-  const results = (await response.json()) as NominatimSearchResult[];
-  return results.map((item) => ({
-    address: item.display_name,
-    latitude: Number(item.lat),
-    longitude: Number(item.lon),
-  }));
 }
 
 // ============================================================
@@ -128,11 +257,34 @@ export async function searchPlaces(
 
 interface GoogleGeocodeResponse {
   status: string;
-  results?: Array<{ formatted_address?: string }>;
+  results?: Array<{
+    formatted_address?: string;
+    address_components?: Array<{
+      long_name: string;
+      short_name: string;
+      types: string[];
+    }>;
+  }>;
 }
 
-export async function reverseGeocode(coords: Coordinates): Promise<string> {
+interface NominatimReverseResponse {
+  display_name?: string;
+  address?: {
+    city?: string;
+    town?: string;
+    village?: string;
+    suburb?: string;
+    county?: string;
+    state?: string;
+    country?: string;
+    country_code?: string;
+  };
+}
+
+export async function reverseGeocodeDetails(coords: Coordinates): Promise<PlaceAreaContext> {
+  const fallbackAddress = `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`;
   const googleKey = getGoogleApiKey();
+
   if (googleKey) {
     try {
       const params = new URLSearchParams({
@@ -144,9 +296,24 @@ export async function reverseGeocode(coords: Coordinates): Promise<string> {
       );
       if (res.ok) {
         const json = (await res.json()) as GoogleGeocodeResponse;
-        const formatted = json.results?.[0]?.formatted_address;
-        if (json.status === 'OK' && formatted) {
-          return formatted;
+        const first = json.results?.[0];
+        if (json.status === 'OK' && first?.formatted_address) {
+          const comps = first.address_components ?? [];
+          const findComp = (type: string) => comps.find((c) => c.types.includes(type));
+          const country = findComp('country');
+          const state = findComp('administrative_area_level_1');
+          const city =
+            findComp('locality') ??
+            findComp('administrative_area_level_2') ??
+            findComp('sublocality');
+
+          return {
+            address: first.formatted_address,
+            countryCode: country?.short_name?.toLowerCase(),
+            country: country?.long_name,
+            state: state?.long_name,
+            city: city?.long_name,
+          };
         }
       }
     } catch {
@@ -159,6 +326,7 @@ export async function reverseGeocode(coords: Coordinates): Promise<string> {
       lat: String(coords.latitude),
       lon: String(coords.longitude),
       format: 'json',
+      addressdetails: '1',
     });
 
     const response = await fetch(
@@ -166,13 +334,25 @@ export async function reverseGeocode(coords: Coordinates): Promise<string> {
       { headers: NOMINATIM_HEADERS }
     );
     if (!response.ok) {
-      return `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`;
+      return { address: fallbackAddress };
     }
-    const data = (await response.json()) as { display_name?: string };
-    return data.display_name ?? `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`;
+    const data = (await response.json()) as NominatimReverseResponse;
+    const addr = data.address;
+    return {
+      address: data.display_name ?? fallbackAddress,
+      countryCode: addr?.country_code?.toLowerCase(),
+      country: addr?.country,
+      state: addr?.state,
+      city: addr?.city ?? addr?.town ?? addr?.county ?? addr?.suburb ?? addr?.village,
+    };
   } catch {
-    return `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`;
+    return { address: fallbackAddress };
   }
+}
+
+export async function reverseGeocode(coords: Coordinates): Promise<string> {
+  const details = await reverseGeocodeDetails(coords);
+  return details.address;
 }
 
 // ============================================================

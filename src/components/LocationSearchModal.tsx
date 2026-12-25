@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   FlatList,
   Modal,
+  Platform,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -10,29 +11,63 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { formatDistance, haversineKm } from '../lib/geo';
 import { COLORS, RADII, SPACING } from '../lib/theme';
-import { searchPlaces } from '../services/geocodingService';
+import {
+  searchPlaces,
+  type PlaceAreaContext,
+  type SearchAreaBias,
+} from '../services/geocodingService';
 import type { Coordinates, PlaceSelection } from '../types/ride';
+
+const BRAND_GREEN = '#0E8A54';
+
+// In-session recent places cache for instant repeat selection
+let recentPlacesCache: PlaceSelection[] = [];
+
+function splitAddress(fullAddress: string): { primary: string; secondary: string } {
+  const parts = fullAddress
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) {
+    return { primary: fullAddress, secondary: '' };
+  }
+  return {
+    primary: parts[0],
+    secondary: parts.slice(1).join(', '),
+  };
+}
 
 interface LocationSearchModalProps {
   visible: boolean;
+  asScreen?: boolean;
   title: string;
   near?: Coordinates | null;
+  areaContext?: PlaceAreaContext | null;
   onSelect: (place: PlaceSelection) => void;
+  onUseCurrentLocation?: () => void;
   onPickOnMap: () => void;
   onClose: () => void;
 }
 
 export function LocationSearchModal({
   visible,
+  asScreen = false,
   title,
   near,
+  areaContext,
   onSelect,
+  onUseCurrentLocation,
   onPickOnMap,
   onClose,
 }: LocationSearchModalProps) {
   const [query, setQuery] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [scope, setScope] = useState<'city' | 'state' | 'country'>('city');
   const [results, setResults] = useState<PlaceSelection[]>([]);
+  const [recentPlaces, setRecentPlaces] = useState<PlaceSelection[]>(recentPlacesCache);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,8 +76,10 @@ export function LocationSearchModal({
       setQuery('');
       setResults([]);
       setError(null);
+      setScope('city');
       return;
     }
+    setRecentPlaces(recentPlacesCache);
   }, [visible]);
 
   useEffect(() => {
@@ -53,85 +90,292 @@ export function LocationSearchModal({
       return;
     }
 
+    const bias: SearchAreaBias = {
+      countryCode: areaContext?.countryCode,
+      country: areaContext?.country,
+      state: areaContext?.state,
+      city: areaContext?.city,
+      scope,
+    };
+
     const timer = setTimeout(async () => {
       setSearching(true);
       setError(null);
       try {
-        const items = await searchPlaces(trimmed, near);
+        const items = await searchPlaces(trimmed, near, bias);
         setResults(items);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Search failed');
       } finally {
         setSearching(false);
       }
-    }, 350);
+    }, 320);
 
     return () => clearTimeout(timer);
-  }, [query, near?.latitude, near?.longitude]);
+  }, [
+    query,
+    scope,
+    near?.latitude,
+    near?.longitude,
+    areaContext?.countryCode,
+    areaContext?.country,
+    areaContext?.state,
+    areaContext?.city,
+  ]);
+
+  const handleSelectPlace = (place: PlaceSelection) => {
+    recentPlacesCache = [
+      place,
+      ...recentPlacesCache.filter((p) => p.address !== place.address),
+    ].slice(0, 5);
+    setRecentPlaces(recentPlacesCache);
+    onSelect(place);
+    if (!asScreen) {
+      onClose();
+    }
+  };
+
+  const showingRecent = query.trim().length < 2;
+  const listData = showingRecent ? recentPlaces : results;
+
+  const content = (
+    <SafeAreaView style={styles.container}>
+        {/* Top Header + Search Bar */}
+        <View style={styles.topPanel}>
+          <View style={styles.header}>
+            <Pressable
+              onPress={onClose}
+              style={({ pressed }) => [styles.iconCircleBtn, pressed && styles.pressed]}
+              hitSlop={8}
+              accessibilityLabel="Close location search"
+            >
+              <Ionicons name="arrow-back" size={20} color="#111827" />
+            </Pressable>
+            <View style={styles.headerTitles}>
+              <Text style={styles.title}>{title}</Text>
+              {areaContext?.city || areaContext?.state ? (
+                <Text style={styles.headerSub} numberOfLines={1}>
+                  {[areaContext.city, areaContext.state, areaContext.country]
+                    .filter(Boolean)
+                    .join(', ')}
+                </Text>
+              ) : null}
+            </View>
+            <View style={styles.headerSpacer} />
+          </View>
+
+          <View style={[styles.inputWrap, focused && styles.inputWrapFocused]}>
+            <Ionicons
+              name="search"
+              size={18}
+              color={focused ? BRAND_GREEN : '#9CA3AF'}
+            />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              placeholder="Search street, junction, or landmark..."
+              placeholderTextColor="#9CA3AF"
+              style={styles.input}
+              autoFocus
+              returnKeyType="search"
+            />
+            {searching ? (
+              <ActivityIndicator size="small" color={BRAND_GREEN} />
+            ) : query.length > 0 ? (
+              <Pressable onPress={() => setQuery('')} hitSlop={8}>
+                <Ionicons name="close-circle" size={18} color="#9CA3AF" />
+              </Pressable>
+            ) : null}
+          </View>
+
+          {/* Area Scope Filter Pills */}
+          {(areaContext?.city || areaContext?.state || areaContext?.country) && (
+            <View style={styles.scopeRow}>
+              <Ionicons name="compass-outline" size={14} color="#6B7280" />
+              <Text style={styles.scopePrefix}>Area:</Text>
+              {areaContext.city && (
+                <Pressable
+                  style={[styles.scopeChip, scope === 'city' && styles.scopeChipActive]}
+                  onPress={() => setScope('city')}
+                >
+                  <Text
+                    style={[styles.scopeChipText, scope === 'city' && styles.scopeChipTextActive]}
+                  >
+                    {areaContext.city}
+                  </Text>
+                </Pressable>
+              )}
+              {areaContext.state && (
+                <Pressable
+                  style={[styles.scopeChip, scope === 'state' && styles.scopeChipActive]}
+                  onPress={() => setScope('state')}
+                >
+                  <Text
+                    style={[styles.scopeChipText, scope === 'state' && styles.scopeChipTextActive]}
+                  >
+                    {areaContext.state}
+                  </Text>
+                </Pressable>
+              )}
+              {areaContext.country && (
+                <Pressable
+                  style={[styles.scopeChip, scope === 'country' && styles.scopeChipActive]}
+                  onPress={() => setScope('country')}
+                >
+                  <Text
+                    style={[
+                      styles.scopeChipText,
+                      scope === 'country' && styles.scopeChipTextActive,
+                    ]}
+                  >
+                    {areaContext.country}
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+        </View>
+
+        <FlatList
+          data={listData}
+          keyExtractor={(item, idx) => `${item.latitude}-${item.longitude}-${idx}`}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.scrollContent}
+          ListHeaderComponent={
+            <View style={styles.listHeader}>
+              {/* Quick Action Cards */}
+              <View style={styles.quickCard}>
+                {onUseCurrentLocation && (
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.quickRow,
+                      styles.quickRowBorder,
+                      pressed && styles.rowPressed,
+                    ]}
+                    onPress={() => {
+                      onUseCurrentLocation();
+                      if (!asScreen) {
+                        onClose();
+                      }
+                    }}
+                  >
+                    <View style={[styles.quickIcon, { backgroundColor: '#E7F5EE' }]}>
+                      <Ionicons name="locate" size={18} color={BRAND_GREEN} />
+                    </View>
+                    <View style={styles.quickTextWrap}>
+                      <Text style={styles.quickTitle}>Use current location</Text>
+                      <Text style={styles.quickSub}>Snap to your live GPS position</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color="#CBD5E1" />
+                  </Pressable>
+                )}
+
+                <Pressable
+                  style={({ pressed }) => [styles.quickRow, pressed && styles.rowPressed]}
+                  onPress={onPickOnMap}
+                >
+                  <View style={[styles.quickIcon, { backgroundColor: '#EFF6FF' }]}>
+                    <Ionicons name="map-outline" size={18} color="#2563EB" />
+                  </View>
+                  <View style={styles.quickTextWrap}>
+                    <Text style={styles.quickTitle}>Choose on map</Text>
+                    <Text style={styles.quickSub}>Pin the exact spot visually</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={18} color="#CBD5E1" />
+                </Pressable>
+              </View>
+
+              {error ? (
+                <View style={styles.errorBox}>
+                  <Ionicons name="alert-circle-outline" size={16} color={COLORS.danger} />
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+              ) : null}
+
+              {listData.length > 0 && (
+                <Text style={styles.sectionLabel}>
+                  {showingRecent ? 'RECENT PLACES' : 'SUGGESTED LOCATIONS'}
+                </Text>
+              )}
+            </View>
+          }
+          ListEmptyComponent={
+            !searching && !showingRecent ? (
+              <View style={styles.emptyBox}>
+                <View style={styles.emptyIconCircle}>
+                  <Ionicons name="search-outline" size={24} color="#9CA3AF" />
+                </View>
+                <Text style={styles.emptyTitle}>No matching places found</Text>
+                <Text style={styles.emptySub}>
+                  Try broadening the area chip above or choose the exact spot on the map.
+                </Text>
+              </View>
+            ) : undefined
+          }
+          renderItem={({ item, index }) => {
+            const { primary, secondary } = splitAddress(item.address);
+            const distanceKm = near
+              ? haversineKm(near, { latitude: item.latitude, longitude: item.longitude })
+              : null;
+            const isFirst = index === 0;
+            const isLast = index === listData.length - 1;
+
+            return (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.resultItem,
+                  isFirst && styles.resultItemFirst,
+                  isLast && styles.resultItemLast,
+                  !isLast && styles.resultItemBorder,
+                  pressed && styles.rowPressed,
+                ]}
+                onPress={() => handleSelectPlace(item)}
+              >
+                <View
+                  style={[
+                    styles.resultIcon,
+                    showingRecent ? styles.recentIconBg : styles.pinIconBg,
+                  ]}
+                >
+                  <Ionicons
+                    name={showingRecent ? 'time-outline' : 'location'}
+                    size={17}
+                    color={showingRecent ? '#6B7280' : BRAND_GREEN}
+                  />
+                </View>
+
+                <View style={styles.resultTextWrap}>
+                  <Text style={styles.resultPrimary} numberOfLines={1}>
+                    {primary}
+                  </Text>
+                  {secondary ? (
+                    <Text style={styles.resultSecondary} numberOfLines={1}>
+                      {secondary}
+                    </Text>
+                  ) : null}
+                </View>
+
+                {distanceKm !== null && (
+                  <View style={styles.distancePill}>
+                    <Text style={styles.distanceText}>{formatDistance(distanceKm)}</Text>
+                  </View>
+                )}
+              </Pressable>
+            );
+          }}
+        />
+    </SafeAreaView>
+  );
+
+  if (asScreen) {
+    return visible ? content : null;
+  }
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <SafeAreaView style={styles.container}>
-        <View style={styles.header}>
-          <Text style={styles.title}>{title}</Text>
-          <Pressable onPress={onClose} style={styles.closeBtn}>
-            <Text style={styles.closeText}>Close</Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.searchBox}>
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search street, landmark, or barangay..."
-            placeholderTextColor={COLORS.textMuted}
-            style={styles.input}
-            autoFocus
-            returnKeyType="search"
-          />
-        </View>
-
-        <Pressable style={styles.pinDropBtn} onPress={onPickOnMap}>
-          <Text style={styles.pinDropText}>📍 Set location by moving pin on map</Text>
-        </Pressable>
-
-        {searching && (
-          <View style={styles.loadingRow}>
-            <ActivityIndicator size="small" color={COLORS.primary} />
-            <Text style={styles.muted}>Searching places...</Text>
-          </View>
-        )}
-
-        {error && <Text style={styles.errorText}>{error}</Text>}
-
-        <FlatList
-          data={results}
-          keyExtractor={(item, idx) => `${item.latitude}-${item.longitude}-${idx}`}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.listContent}
-          ListEmptyComponent={
-            !searching && query.trim().length >= 2 ? (
-              <Text style={styles.muted}>No places found. Try pinning on the map.</Text>
-            ) : undefined
-          }
-          renderItem={({ item }) => (
-            <Pressable
-              style={styles.resultRow}
-              onPress={() => {
-                onSelect(item);
-                onClose();
-              }}
-            >
-              <Text style={styles.resultAddress} numberOfLines={2}>
-                {item.address}
-              </Text>
-              <Text style={styles.resultCoords}>
-                {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
-              </Text>
-            </Pressable>
-          )}
-        />
-      </SafeAreaView>
+      {content}
     </Modal>
   );
 }
@@ -139,93 +383,268 @@ export function LocationSearchModal({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
+    backgroundColor: '#F8FAFC',
+  },
+  topPanel: {
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.md,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEF2F6',
+    gap: 12,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
   },
   header: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    padding: SPACING.lg,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-    backgroundColor: COLORS.white,
+    gap: 12,
+  },
+  iconCircleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pressed: {
+    opacity: 0.7,
+  },
+  headerTitles: {
+    flex: 1,
+  },
+  headerSpacer: {
+    width: 38,
   },
   title: {
     fontSize: 18,
-    fontWeight: '700',
-    color: COLORS.text,
+    fontWeight: '800',
+    color: '#111827',
+    letterSpacing: -0.3,
   },
-  closeBtn: {
-    padding: SPACING.xs,
+  headerSub: {
+    fontSize: 12,
+    color: '#6B7280',
+    marginTop: 1,
   },
-  closeText: {
-    color: COLORS.primary,
-    fontWeight: '700',
-    fontSize: 15,
-  },
-  searchBox: {
-    padding: SPACING.lg,
-    backgroundColor: COLORS.white,
-  },
-  input: {
-    backgroundColor: COLORS.surfaceMuted,
-    borderRadius: RADII.md,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.md,
-    fontSize: 15,
-    color: COLORS.text,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  pinDropBtn: {
-    marginHorizontal: SPACING.lg,
-    marginTop: SPACING.md,
-    padding: SPACING.md,
-    backgroundColor: COLORS.primaryLight,
-    borderRadius: RADII.md,
-    alignItems: 'center',
-  },
-  pinDropText: {
-    color: COLORS.primaryDark,
-    fontWeight: '700',
-    fontSize: 14,
-  },
-  loadingRow: {
+  inputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
-    paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.md,
+    gap: 10,
+    backgroundColor: '#F3F4F6',
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+    paddingHorizontal: 14,
+    height: 50,
   },
-  listContent: {
-    padding: SPACING.lg,
-    gap: SPACING.sm,
+  inputWrapFocused: {
+    backgroundColor: '#FFFFFF',
+    borderColor: BRAND_GREEN,
+    shadowColor: BRAND_GREEN,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    elevation: 2,
   },
-  resultRow: {
-    backgroundColor: COLORS.white,
-    padding: SPACING.md,
-    borderRadius: RADII.md,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: 4,
+  input: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '500',
+    color: '#111827',
+    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {}),
   },
-  resultAddress: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: COLORS.text,
+  scopeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
   },
-  resultCoords: {
+  scopePrefix: {
     fontSize: 12,
-    color: COLORS.textMuted,
+    fontWeight: '600',
+    color: '#6B7280',
+    marginRight: 2,
   },
-  muted: {
-    fontSize: 13,
-    color: COLORS.textSecondary,
+  scopeChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: RADII.full,
+    backgroundColor: '#F3F4F6',
+  },
+  scopeChipActive: {
+    backgroundColor: BRAND_GREEN,
+  },
+  scopeChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#4B5563',
+  },
+  scopeChipTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  scrollContent: {
+    padding: SPACING.lg,
+    paddingBottom: SPACING.xxl,
+  },
+  listHeader: {
+    gap: 16,
+    marginBottom: 8,
+  },
+  quickCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    overflow: 'hidden',
+  },
+  quickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 12,
+  },
+  quickRowBorder: {
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  rowPressed: {
+    backgroundColor: '#F8FAFC',
+  },
+  quickIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickTextWrap: {
+    flex: 1,
+  },
+  quickTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#111827',
+  },
+  quickSub: {
+    fontSize: 12,
+    color: '#6B7280',
+    marginTop: 1,
+  },
+  sectionLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#6B7280',
+    letterSpacing: 0.8,
+    marginLeft: 4,
+  },
+  resultItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  resultItemFirst: {
+    borderTopWidth: 1,
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+  },
+  resultItemLast: {
+    borderBottomWidth: 1,
+    borderBottomLeftRadius: 16,
+    borderBottomRightRadius: 16,
+  },
+  resultItemBorder: {
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  resultIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pinIconBg: {
+    backgroundColor: '#E7F5EE',
+  },
+  recentIconBg: {
+    backgroundColor: '#F3F4F6',
+  },
+  resultTextWrap: {
+    flex: 1,
+    gap: 2,
+  },
+  resultPrimary: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#111827',
+  },
+  resultSecondary: {
+    fontSize: 12,
+    color: '#6B7280',
+  },
+  distancePill: {
+    backgroundColor: '#F3F4F6',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  distanceText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#4B5563',
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.dangerLight,
+    padding: 12,
+    borderRadius: 12,
   },
   errorText: {
+    flex: 1,
     color: COLORS.danger,
-    paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.sm,
     fontSize: 13,
+    fontWeight: '600',
+  },
+  emptyBox: {
+    alignItems: 'center',
+    paddingVertical: 36,
+    paddingHorizontal: 24,
+    gap: 8,
+  },
+  emptyIconCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#111827',
+  },
+  emptySub: {
+    fontSize: 13,
+    color: '#6B7280',
+    textAlign: 'center',
+    lineHeight: 19,
   },
 });

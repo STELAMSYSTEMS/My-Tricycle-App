@@ -34,14 +34,14 @@ export default function AdminDashboardScreen() {
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   // Editable fare fields
-  const [name, setName] = useState('Standard Local Tricycle Tariff');
-  const [baseFare, setBaseFare] = useState('20');
-  const [perKm, setPerKm] = useState('12');
-  const [perMin, setPerMin] = useState('1.5');
-  const [minFare, setMinFare] = useState('25');
+  const [name, setName] = useState('Standard Local Keke Tariff');
+  const [baseFare, setBaseFare] = useState('200');
+  const [perKm, setPerKm] = useState('150');
+  const [perMin, setPerMin] = useState('20');
+  const [minFare, setMinFare] = useState('300');
   const [nightMult, setNightMult] = useState('1.2');
   const [surgeMult, setSurgeMult] = useState('1.0');
-  const [extraPax, setExtraPax] = useState('5');
+  const [extraPax, setExtraPax] = useState('100');
 
   const load = useCallback(async () => {
     setLoading(true);

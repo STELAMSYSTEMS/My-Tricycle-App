@@ -49,6 +49,12 @@ export default function RiderLayout() {
           href: null,
         }}
       />
+      <Tabs.Screen
+        name="select-location"
+        options={{
+          href: null,
+        }}
+      />
     </Tabs>
   );
 }

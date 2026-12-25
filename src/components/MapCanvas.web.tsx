@@ -1,11 +1,12 @@
-import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { COLORS, RADII, SPACING } from '../lib/theme';
+import React, { useEffect, useMemo, useRef } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { COLORS } from '../lib/theme';
 import type { MapCanvasProps } from './MapCanvas';
 
 /**
- * Web-safe fallback for react-native-maps so Expo Web preview renders cleanly
- * with live coordinates, nearby tricycle count, and pin-drop support.
+ * Interactive web map (Leaflet + OpenStreetMap tiles) that mirrors native
+ * react-native-maps behavior: live pan/zoom, click or drag to drop pins,
+ * pickup/dropoff/tricycle markers, and route polylines.
  */
 export function MapCanvas({
   center,
@@ -13,79 +14,260 @@ export function MapCanvas({
   dropoff,
   driverLocation,
   nearbyDrivers = [],
+  polyline = [],
   pickMode = null,
   onCenterChange,
   style,
 }: MapCanvasProps) {
-  const nudge = (dLat: number, dLng: number) => {
-    if (!onCenterChange) return;
-    onCenterChange({
-      latitude: Number((center.latitude + dLat).toFixed(5)),
-      longitude: Number((center.longitude + dLng).toFixed(5)),
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const onCenterChangeRef = useRef(onCenterChange);
+  onCenterChangeRef.current = onCenterChange;
+
+  const pickModeRef = useRef(pickMode);
+  pickModeRef.current = pickMode;
+
+  // Receive pan/click coordinate updates from the embedded map
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (
+        data &&
+        data.type === 'MAP_CENTER_CHANGE' &&
+        typeof data.latitude === 'number' &&
+        typeof data.longitude === 'number' &&
+        pickModeRef.current &&
+        onCenterChangeRef.current
+      ) {
+        onCenterChangeRef.current({
+          latitude: Number(data.latitude.toFixed(6)),
+          longitude: Number(data.longitude.toFixed(6)),
+        });
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
+
+  // Push live state updates into the iframe without reloading the map tiles
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(
+      {
+        type: 'UPDATE_MAP_STATE',
+        payload: {
+          center,
+          pickup: pickup ?? null,
+          dropoff: dropoff ?? null,
+          driverLocation: driverLocation ?? null,
+          nearbyDrivers: nearbyDrivers.map((d) => ({
+            id: d.user_id,
+            lat: d.current_lat,
+            lng: d.current_lng,
+            label: `${d.full_name} (${d.distance_km.toFixed(1)} km)`,
+          })),
+          polyline,
+          pickMode,
+        },
+      },
+      '*'
+    );
+  }, [
+    center.latitude,
+    center.longitude,
+    pickup?.latitude,
+    pickup?.longitude,
+    dropoff?.latitude,
+    dropoff?.longitude,
+    driverLocation?.latitude,
+    driverLocation?.longitude,
+    nearbyDrivers,
+    polyline,
+    pickMode,
+  ]);
+
+  const initialHtml = useMemo(() => {
+    const initLat = center.latitude;
+    const initLng = center.longitude;
+    return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; font-family: system-ui, -apple-system, sans-serif; }
+    .trike-pin {
+      background: #ffffff;
+      border: 2px solid #0F766E;
+      border-radius: 9999px;
+      width: 30px;
+      height: 30px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.22);
+    }
+    .driver-pin {
+      background: #F59E0B;
+      border: 2px solid #ffffff;
+      border-radius: 9999px;
+      width: 34px;
+      height: 34px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+    }
+    .dot-pin {
+      width: 16px;
+      height: 16px;
+      border-radius: 9999px;
+      border: 3px solid #ffffff;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const map = L.map('map', { zoomControl: true }).setView([${initLat}, ${initLng}], 15);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    const layerGroup = L.layerGroup().addTo(map);
+    let currentPickMode = null;
+    let lastCenterKey = '${initLat.toFixed(4)},${initLng.toFixed(4)}';
+    let hasRouteFitted = false;
+
+    function makeDotIcon(color) {
+      return L.divIcon({
+        className: '',
+        html: '<div class="dot-pin" style="background:' + color + '"></div>',
+        iconSize: [22, 22],
+        iconAnchor: [11, 11]
+      });
+    }
+
+    const trikeIcon = L.divIcon({
+      className: '',
+      html: '<div class="trike-pin">🛺</div>',
+      iconSize: [30, 30],
+      iconAnchor: [15, 15]
     });
-  };
+
+    const driverIcon = L.divIcon({
+      className: '',
+      html: '<div class="driver-pin">🛺</div>',
+      iconSize: [34, 34],
+      iconAnchor: [17, 17]
+    });
+
+    map.on('moveend', function () {
+      if (!currentPickMode) return;
+      const c = map.getCenter();
+      window.parent.postMessage({ type: 'MAP_CENTER_CHANGE', latitude: c.lat, longitude: c.lng }, '*');
+    });
+
+    map.on('click', function (e) {
+      if (!currentPickMode) return;
+      map.panTo(e.latlng);
+      window.parent.postMessage({ type: 'MAP_CENTER_CHANGE', latitude: e.latlng.lat, longitude: e.latlng.lng }, '*');
+    });
+
+    window.addEventListener('message', function (event) {
+      if (!event.data || event.data.type !== 'UPDATE_MAP_STATE') return;
+      const s = event.data.payload;
+      currentPickMode = s.pickMode;
+      layerGroup.clearLayers();
+
+      const boundsPoints = [];
+
+      if (s.pickup) {
+        L.marker([s.pickup.latitude, s.pickup.longitude], { icon: makeDotIcon('#0F766E') })
+          .bindPopup('Pickup')
+          .addTo(layerGroup);
+        boundsPoints.push([s.pickup.latitude, s.pickup.longitude]);
+      }
+
+      if (s.dropoff) {
+        L.marker([s.dropoff.latitude, s.dropoff.longitude], { icon: makeDotIcon('#DC2626') })
+          .bindPopup('Drop-off')
+          .addTo(layerGroup);
+        boundsPoints.push([s.dropoff.latitude, s.dropoff.longitude]);
+      }
+
+      if (s.driverLocation) {
+        L.marker([s.driverLocation.latitude, s.driverLocation.longitude], { icon: driverIcon })
+          .bindPopup('Your Tricycle')
+          .addTo(layerGroup);
+        boundsPoints.push([s.driverLocation.latitude, s.driverLocation.longitude]);
+      }
+
+      (s.nearbyDrivers || []).forEach(function (d) {
+        L.marker([d.lat, d.lng], { icon: trikeIcon })
+          .bindPopup(d.label)
+          .addTo(layerGroup);
+      });
+
+      if (s.polyline && s.polyline.length >= 2) {
+        const latlngs = s.polyline.map(function (p) { return [p.latitude, p.longitude]; });
+        L.polyline(latlngs, { color: '#0F766E', weight: 4, opacity: 0.9 }).addTo(layerGroup);
+      }
+
+      if (boundsPoints.length >= 2 && !s.pickMode) {
+        if (!hasRouteFitted) {
+          map.fitBounds(boundsPoints, { padding: [50, 50] });
+          hasRouteFitted = true;
+        }
+      } else {
+        hasRouteFitted = false;
+        if (s.center && !s.pickMode) {
+          const key = s.center.latitude.toFixed(4) + ',' + s.center.longitude.toFixed(4);
+          if (key !== lastCenterKey) {
+            lastCenterKey = key;
+            map.setView([s.center.latitude, s.center.longitude], 15);
+          }
+        }
+      }
+    });
+  </script>
+</body>
+</html>`;
+  }, []);
 
   return (
     <View style={[styles.container, style]}>
-      <View style={styles.badge}>
-        <Text style={styles.title}>🗺️ Live Tricycle Map (Web Preview)</Text>
-        <Text style={styles.subtitle}>
-          Center: {center.latitude.toFixed(4)}, {center.longitude.toFixed(4)}
-        </Text>
+      <iframe
+        ref={iframeRef}
+        title="Live Tricycle Map"
+        srcDoc={initialHtml}
+        style={{ width: '100%', height: '100%', border: 0 }}
+      />
 
-        <View style={styles.statsRow}>
-          <View style={styles.statChip}>
-            <Text style={styles.statText}>🛺 {nearbyDrivers.length} nearby</Text>
-          </View>
-          {pickup && (
-            <View style={styles.statChip}>
-              <Text style={styles.statText}>
-                📍 Pickup {pickup.latitude.toFixed(3)}, {pickup.longitude.toFixed(3)}
-              </Text>
-            </View>
-          )}
-          {dropoff && (
-            <View style={styles.statChip}>
-              <Text style={styles.statText}>
-                🏁 Drop-off {dropoff.latitude.toFixed(3)}, {dropoff.longitude.toFixed(3)}
-              </Text>
-            </View>
-          )}
-          {driverLocation && (
-            <View style={[styles.statChip, styles.driverChip]}>
-              <Text style={styles.statText}>
-                🛺 Driver {driverLocation.latitude.toFixed(4)}, {driverLocation.longitude.toFixed(4)}
-              </Text>
-            </View>
-          )}
-        </View>
-
-        {pickMode && onCenterChange && (
-          <View style={styles.nudgeBox}>
-            <Text style={styles.nudgeLabel}>
-              Adjust {pickMode === 'pickup' ? 'Pickup' : 'Drop-off'} Pin:
+      {pickMode && (
+        <View pointerEvents="none" style={styles.centerPinOverlay}>
+          <View
+            style={[
+              styles.centerPinBubble,
+              { backgroundColor: pickMode === 'pickup' ? COLORS.primary : COLORS.danger },
+            ]}
+          >
+            <Text style={styles.centerPinText}>
+              {pickMode === 'pickup'
+                ? 'Drag or tap map for Pickup'
+                : 'Drag or tap map for Drop-off'}
             </Text>
-            <View style={styles.nudgeRow}>
-              <Pressable style={styles.nudgeBtn} onPress={() => nudge(0.002, 0)}>
-                <Text style={styles.nudgeBtnText}>↑ N</Text>
-              </Pressable>
-              <Pressable style={styles.nudgeBtn} onPress={() => nudge(-0.002, 0)}>
-                <Text style={styles.nudgeBtnText}>↓ S</Text>
-              </Pressable>
-              <Pressable style={styles.nudgeBtn} onPress={() => nudge(0, -0.002)}>
-                <Text style={styles.nudgeBtnText}>← W</Text>
-              </Pressable>
-              <Pressable style={styles.nudgeBtn} onPress={() => nudge(0, 0.002)}>
-                <Text style={styles.nudgeBtnText}>→ E</Text>
-              </Pressable>
-            </View>
           </View>
-        )}
-
-        <Text style={styles.hint}>
-          Run on iOS or Android (Expo Go / Dev Build) for native interactive maps.
-        </Text>
-      </View>
+          <View style={styles.centerPinStem} />
+        </View>
+      )}
     </View>
   );
 }
@@ -93,77 +275,29 @@ export function MapCanvas({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    overflow: 'hidden',
     backgroundColor: '#E2EFEA',
-    justifyContent: 'center',
+  },
+  centerPinOverlay: {
+    position: 'absolute',
+    top: '42%',
+    left: 0,
+    right: 0,
     alignItems: 'center',
-    padding: SPACING.lg,
   },
-  badge: {
-    backgroundColor: COLORS.white,
-    borderRadius: RADII.lg,
-    padding: SPACING.lg,
-    width: '100%',
-    maxWidth: 420,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: SPACING.sm,
+  centerPinBubble: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
   },
-  title: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: COLORS.text,
-  },
-  subtitle: {
-    fontSize: 13,
-    color: COLORS.textSecondary,
-  },
-  statsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: SPACING.xs,
-    marginTop: SPACING.xs,
-  },
-  statChip: {
-    backgroundColor: COLORS.surfaceMuted,
-    paddingHorizontal: SPACING.sm,
-    paddingVertical: 4,
-    borderRadius: RADII.full,
-  },
-  driverChip: {
-    backgroundColor: COLORS.accentLight,
-  },
-  statText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.text,
-  },
-  nudgeBox: {
-    marginTop: SPACING.sm,
-    gap: SPACING.xs,
-  },
-  nudgeLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.primary,
-  },
-  nudgeRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-  },
-  nudgeBtn: {
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs,
-    borderRadius: RADII.sm,
-  },
-  nudgeBtnText: {
+  centerPinText: {
     color: COLORS.white,
     fontWeight: '700',
     fontSize: 12,
   },
-  hint: {
-    fontSize: 11,
-    color: COLORS.textMuted,
-    marginTop: SPACING.xs,
+  centerPinStem: {
+    width: 3,
+    height: 16,
+    backgroundColor: COLORS.text,
   },
 });

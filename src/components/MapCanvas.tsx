@@ -32,7 +32,23 @@ export function MapCanvas({
   style,
 }: MapCanvasProps) {
   const mapRef = useRef<MapView | null>(null);
+  const hasFittedRouteRef = useRef(false);
 
+  // Smoothly recenter when GPS fix arrives (when not actively dragging a pin or viewing a route)
+  useEffect(() => {
+    if (!mapRef.current || pickMode || hasFittedRouteRef.current) return;
+    mapRef.current.animateToRegion(
+      {
+        latitude: center.latitude,
+        longitude: center.longitude,
+        latitudeDelta: 0.015,
+        longitudeDelta: 0.015,
+      },
+      450
+    );
+  }, [center.latitude, center.longitude, pickMode]);
+
+  // Fit route markers & driver in view when multiple points exist
   useEffect(() => {
     if (!mapRef.current) return;
     const points: Coordinates[] = [];
@@ -41,18 +57,28 @@ export function MapCanvas({
     if (driverLocation) points.push(driverLocation);
 
     if (points.length >= 2) {
+      hasFittedRouteRef.current = true;
       mapRef.current.fitToCoordinates(points, {
         edgePadding: { top: 80, right: 60, bottom: 260, left: 60 },
         animated: true,
       });
+    } else {
+      hasFittedRouteRef.current = false;
     }
-  }, [pickup?.latitude, pickup?.longitude, dropoff?.latitude, dropoff?.longitude, driverLocation?.latitude, driverLocation?.longitude]);
+  }, [
+    pickup?.latitude,
+    pickup?.longitude,
+    dropoff?.latitude,
+    dropoff?.longitude,
+    driverLocation?.latitude,
+    driverLocation?.longitude,
+  ]);
 
   const initialRegion: Region = {
     latitude: center.latitude,
     longitude: center.longitude,
-    latitudeDelta: 0.018,
-    longitudeDelta: 0.018,
+    latitudeDelta: 0.015,
+    longitudeDelta: 0.015,
   };
 
   return (
@@ -64,6 +90,12 @@ export function MapCanvas({
         initialRegion={initialRegion}
         showsUserLocation
         showsMyLocationButton
+        onPress={(e) => {
+          if (pickMode && onCenterChange) {
+            const { latitude, longitude } = e.nativeEvent.coordinate;
+            onCenterChange({ latitude, longitude });
+          }
+        }}
         onRegionChangeComplete={(region) => {
           if (pickMode && onCenterChange) {
             onCenterChange({
@@ -74,19 +106,11 @@ export function MapCanvas({
         }}
       >
         {pickup && (
-          <Marker
-            coordinate={pickup}
-            title="Pickup"
-            pinColor={COLORS.primary}
-          />
+          <Marker coordinate={pickup} title="Pickup" pinColor={COLORS.primary} />
         )}
 
         {dropoff && (
-          <Marker
-            coordinate={dropoff}
-            title="Drop-off"
-            pinColor={COLORS.danger}
-          />
+          <Marker coordinate={dropoff} title="Drop-off" pinColor={COLORS.danger} />
         )}
 
         {driverLocation && (

@@ -3,7 +3,7 @@ import type { FareEstimateResult, FareRule } from '../types/database';
 
 const EARTH_RADIUS_KM = 6371;
 const AVERAGE_TRICYCLE_SPEED_KMH = 20;
-const DEFAULT_CURRENCY_SYMBOL = process.env.EXPO_PUBLIC_CURRENCY_SYMBOL ?? '₱';
+const DEFAULT_CURRENCY_SYMBOL = process.env.EXPO_PUBLIC_CURRENCY_SYMBOL ?? '₦';
 
 export function toRadians(degrees: number): number {
   return (degrees * Math.PI) / 180;
@@ -80,7 +80,10 @@ export function computeLocalFareEstimate(
 
 export function formatCurrency(amount: number, symbol: string = DEFAULT_CURRENCY_SYMBOL): string {
   const safe = Number.isFinite(amount) ? amount : 0;
-  return `${symbol}${safe.toFixed(2)}`;
+  return `${symbol}${safe.toLocaleString('en-NG', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 export function formatDistance(km: number): string {

@@ -7,7 +7,6 @@ import {
   Platform,
   Pressable,
   SafeAreaView,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -16,6 +15,7 @@ import { useAuth } from '../../../src/hooks/useAuth';
 import { useActiveRide } from '../../../src/hooks/useActiveRide';
 import { useDriverTracking } from '../../../src/hooks/useDriverTracking';
 import { MapCanvas } from '../../../src/components/MapCanvas';
+import { DraggableBottomSheet } from '../../../src/components/DraggableBottomSheet';
 import { RideStatusStepper } from '../../../src/components/RideStatusStepper';
 import { RideChatModal } from '../../../src/components/RideChatModal';
 import { RatingModal } from '../../../src/components/RatingModal';
@@ -156,7 +156,7 @@ export default function DriverTripScreen() {
         </Pressable>
       </View>
 
-      <ScrollView style={styles.panel} contentContainerStyle={styles.panelContent}>
+      <DraggableBottomSheet initialRatio={0.48} minRatio={0.22} maxRatio={0.88}>
         <RideStatusStepper status={ride.status} />
 
         {actionError && <ErrorBanner message={actionError} />}
@@ -223,7 +223,7 @@ export default function DriverTripScreen() {
             <Text style={styles.primaryBtnText}>Back to Dispatch</Text>
           </Pressable>
         )}
-      </ScrollView>
+      </DraggableBottomSheet>
 
       {user?.id && ride.rider && (
         <RideChatModal

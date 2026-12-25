@@ -56,7 +56,7 @@ describe('Geo & Fare helpers', () => {
   });
 
   it('formats currency, distance, and duration cleanly', () => {
-    assert.equal(formatCurrency(45.5, '₱'), '₱45.50');
+    assert.equal(formatCurrency(1250.5, '₦'), '₦1,250.50');
     assert.equal(formatDistance(0.45), '450 m');
     assert.equal(formatDistance(2.34), '2.3 km');
     assert.equal(formatDuration(75), '1 hr 15 min');

@@ -4,6 +4,7 @@ import { Stack } from 'expo-router';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { View, StyleSheet } from 'react-native';
 import { AuthProvider } from '../src/hooks/useAuth';
+import { LocationProvider } from '../src/hooks/useLocation';
 import { useNetworkStatus } from '../src/hooks/useNetworkStatus';
 import { NetworkBanner } from '../src/components/StateViews';
 import { COLORS } from '../src/lib/theme';
@@ -24,7 +25,9 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <AuthProvider>
-        <RootShell />
+        <LocationProvider>
+          <RootShell />
+        </LocationProvider>
       </AuthProvider>
     </SafeAreaProvider>
   );
