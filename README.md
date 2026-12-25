@@ -56,6 +56,18 @@ Copy-Item .env.example .env
 ```
 Fill in all six `EXPO_PUBLIC_FIREBASE_*` keys in `.env` using your Firebase Web App config.
 
+*(Optional — Recommended for production road distance & routing)* Add your Google Maps API key to `.env`:
+```env
+EXPO_PUBLIC_GOOGLE_MAPS_API_KEY=your-google-maps-api-key
+```
+Enable these APIs in **Google Cloud Console → APIs & Services → Library**:
+- **Directions API** (route distance, live-traffic ETA, and map polyline)
+- **Distance Matrix API** (accurate road distance & ETA calculations)
+- **Places API** & **Geocoding API** (address search & reverse geocoding)
+- **Maps SDK for Android** / **Maps SDK for iOS** (native Google Maps view)
+
+*(If left blank, the app automatically falls back to OpenStreetMap Nominatim + OSRM + Haversine.)*
+
 ### 4. Install & Run Expo
 ```powershell
 npm install

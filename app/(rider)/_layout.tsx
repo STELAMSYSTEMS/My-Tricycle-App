@@ -20,21 +20,27 @@ export default function RiderLayout() {
         name="index"
         options={{
           title: 'Book',
-          tabBarIcon: ({ color, size }) => <Ionicons name="map" size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="map" size={size} color={typeof color === 'string' ? color : undefined} />
+          ),
         }}
       />
       <Tabs.Screen
         name="activity"
         options={{
           title: 'Activity',
-          tabBarIcon: ({ color, size }) => <Ionicons name="time" size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="time" size={size} color={typeof color === 'string' ? color : undefined} />
+          ),
         }}
       />
       <Tabs.Screen
         name="profile"
         options={{
           title: 'Profile',
-          tabBarIcon: ({ color, size }) => <Ionicons name="person" size={size} color={color} />,
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="person" size={size} color={typeof color === 'string' ? color : undefined} />
+          ),
         }}
       />
       <Tabs.Screen

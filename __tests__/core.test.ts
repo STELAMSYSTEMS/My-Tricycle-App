@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeLocalFareEstimate,
+  decodeGooglePolyline,
   estimateFallbackDurationMin,
   formatCurrency,
   formatDistance,
@@ -59,6 +60,16 @@ describe('Geo & Fare helpers', () => {
     assert.equal(formatDistance(0.45), '450 m');
     assert.equal(formatDistance(2.34), '2.3 km');
     assert.equal(formatDuration(75), '1 hr 15 min');
+  });
+
+  it('decodes Google Directions encoded polylines accurately', () => {
+    // Official Google polyline example: "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+    const points = decodeGooglePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@');
+    assert.equal(points.length, 3);
+    assert.ok(Math.abs(points[0].latitude - 38.5) < 0.001);
+    assert.ok(Math.abs(points[0].longitude - -120.2) < 0.001);
+    assert.ok(Math.abs(points[1].latitude - 40.7) < 0.001);
+    assert.ok(Math.abs(points[2].latitude - 43.252) < 0.001);
   });
 });
 

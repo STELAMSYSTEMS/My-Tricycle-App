@@ -1,5 +1,6 @@
 import {
   createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
   updateProfile as firebaseUpdateAuthProfile,
@@ -81,6 +82,10 @@ export async function signUpWithEmail(params: SignUpParams) {
 
 export async function signOut() {
   await firebaseSignOut(auth);
+}
+
+export async function resetPassword(email: string) {
+  await sendPasswordResetEmail(auth, email.trim().toLowerCase());
 }
 
 export async function getProfile(userId: string): Promise<Profile | null> {

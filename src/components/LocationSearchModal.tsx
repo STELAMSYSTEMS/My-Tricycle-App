@@ -112,7 +112,7 @@ export function LocationSearchModal({
           ListEmptyComponent={
             !searching && query.trim().length >= 2 ? (
               <Text style={styles.muted}>No places found. Try pinning on the map.</Text>
-            ) : null
+            ) : undefined
           }
           renderItem={({ item }) => (
             <Pressable
