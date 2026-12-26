@@ -17,6 +17,7 @@ import { useNearbyDrivers } from '../../src/hooks/useNearbyDrivers';
 import { MapCanvas } from '../../src/components/MapCanvas';
 import { DraggableBottomSheet } from '../../src/components/DraggableBottomSheet';
 import { FareBreakdownCard } from '../../src/components/FareBreakdownCard';
+import { RiderSideDrawer } from '../../src/components/RiderSideDrawer';
 import { ErrorBanner } from '../../src/components/StateViews';
 import {
   estimateRoute,
@@ -87,6 +88,7 @@ export default function RiderHomeScreen() {
   const [fareEstimate, setFareEstimate] = useState<FareEstimateResult | null>(null);
   const [calculating, setCalculating] = useState(false);
   const [booking, setBooking] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const suggestedLandmarks = useMemo(
@@ -367,11 +369,22 @@ export default function RiderHomeScreen() {
         />
 
         <View style={styles.topOverlay}>
-          <View style={styles.nearbyPill}>
-            <View style={styles.liveDot} />
-            <Text style={styles.nearbyPillText}>
-              {nearbyDrivers.length} online {nearbyDrivers.length === 1 ? 'keke' : 'kekes'} nearby
-            </Text>
+          <View style={styles.topNavRow}>
+            <Pressable
+              style={({ pressed }) => [styles.menuBtn, pressed && styles.menuBtnPressed]}
+              onPress={() => setDrawerOpen(true)}
+              hitSlop={8}
+              accessibilityLabel="Open navigation menu"
+            >
+              <Ionicons name="menu" size={22} color="#111827" />
+            </Pressable>
+
+            <View style={styles.nearbyPill}>
+              <View style={styles.liveDot} />
+              <Text style={styles.nearbyPillText}>
+                {nearbyDrivers.length} online {nearbyDrivers.length === 1 ? 'keke' : 'kekes'} nearby
+              </Text>
+            </View>
           </View>
 
           {activeRide && (
@@ -836,6 +849,13 @@ export default function RiderHomeScreen() {
           </Pressable>
         </DraggableBottomSheet>
       )}
+
+      <RiderSideDrawer
+        visible={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        onSelectMode={(mode) => setRideMode(mode)}
+        onOpenSchedule={() => setIsScheduled(true)}
+      />
     </SafeAreaView>
   );
 }
@@ -850,14 +870,34 @@ const styles = StyleSheet.create({
     right: SPACING.md,
     gap: SPACING.sm,
   },
+  topNavRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  menuBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  menuBtnPressed: {
+    opacity: 0.85,
+  },
   nearbyPill: {
-    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     backgroundColor: COLORS.white,
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingVertical: 10,
     borderRadius: RADII.full,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 2 },
