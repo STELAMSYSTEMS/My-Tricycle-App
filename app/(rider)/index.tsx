@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ActivityIndicator,
   Pressable,
   SafeAreaView,
+  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -27,9 +29,16 @@ import {
   requestRide,
 } from '../../src/services/rideService';
 import { formatCurrency } from '../../src/lib/geo';
+import { getSuggestedLandmarks } from '../../src/lib/landmarks';
 import { COLORS, RADII, SPACING } from '../../src/lib/theme';
-import type { FareEstimateResult, Ride } from '../../src/types/database';
-import type { Coordinates, PlaceSelection, RouteEstimate } from '../../src/types/ride';
+import type { FareEstimateResult, PaymentMethod, Ride, RideMode } from '../../src/types/database';
+import {
+  RIDE_MODE_META,
+  WEEKDAY_OPTIONS,
+  type Coordinates,
+  type PlaceSelection,
+  type RouteEstimate,
+} from '../../src/types/ride';
 
 const BRAND_GREEN = '#0E8A54';
 
@@ -56,6 +65,19 @@ export default function RiderHomeScreen() {
 
   const [dropoff, setDropoff] = useState<PlaceSelection | null>(null);
   const [passengerCount, setPassengerCount] = useState(1);
+  const [rideMode, setRideMode] = useState<RideMode>('charter');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [offeredFare, setOfferedFare] = useState<number | null>(null);
+
+  // Keke Send (Parcel Delivery) fields
+  const [packageNote, setPackageNote] = useState('');
+  const [recipientName, setRecipientName] = useState('');
+  const [recipientPhone, setRecipientPhone] = useState('');
+
+  // Schedule / Repeat Commute fields
+  const [isScheduled, setIsScheduled] = useState(false);
+  const [schedulePreset, setSchedulePreset] = useState<'30m' | '1h' | 'tmrw'>('tmrw');
+  const [repeatDays, setRepeatDays] = useState<string[]>([]);
 
   const [pickMode, setPickMode] = useState<'pickup' | 'dropoff' | null>(null);
   const [pinCoords, setPinCoords] = useState<Coordinates>(location.coords);
@@ -66,6 +88,11 @@ export default function RiderHomeScreen() {
   const [calculating, setCalculating] = useState(false);
   const [booking, setBooking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const suggestedLandmarks = useMemo(
+    () => getSuggestedLandmarks(location.coords, 8),
+    [location.coords.latitude, location.coords.longitude]
+  );
 
   // Check if rider already has an active ride
   useEffect(() => {
@@ -185,11 +212,12 @@ export default function RiderHomeScreen() {
     await syncPickupToCoords(target);
   }, [location, syncPickupToCoords]);
 
-  // Recompute route & verified fare whenever pickup, dropoff, or passengerCount changes
+  // Recompute route & verified fare whenever pickup, dropoff, passengerCount, or rideMode changes
   useEffect(() => {
     if (!pickup || !dropoff) {
       setRouteEstimate(null);
       setFareEstimate(null);
+      setOfferedFare(null);
       return;
     }
 
@@ -206,9 +234,16 @@ export default function RiderHomeScreen() {
         if (cancelled) return;
         setRouteEstimate(route);
 
-        const fare = await estimateFare(route.distanceKm, route.durationMin, passengerCount);
+        const fare = await estimateFare(
+          route.distanceKm,
+          route.durationMin,
+          passengerCount,
+          undefined,
+          rideMode
+        );
         if (!cancelled) {
           setFareEstimate(fare);
+          setOfferedFare(fare.total_fare);
         }
       } catch (err) {
         if (!cancelled) {
@@ -228,6 +263,7 @@ export default function RiderHomeScreen() {
     dropoff?.latitude,
     dropoff?.longitude,
     passengerCount,
+    rideMode,
   ]);
 
   const confirmPinSelection = async () => {
@@ -247,8 +283,39 @@ export default function RiderHomeScreen() {
     setPickMode(null);
   };
 
+  const handleAdjustOffer = (delta: number) => {
+    if (!fareEstimate) return;
+    const minOffer = Math.max(100, Math.round(fareEstimate.minimum_fare * 0.7));
+    const current = offeredFare ?? fareEstimate.total_fare;
+    setOfferedFare(Math.max(minOffer, Math.round(current + delta)));
+  };
+
+  const toggleRepeatDay = (day: string) => {
+    setRepeatDays((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+    );
+  };
+
+  const buildScheduledIso = (): string | null => {
+    if (!isScheduled) return null;
+    const d = new Date();
+    if (schedulePreset === '30m') {
+      d.setMinutes(d.getMinutes() + 30);
+    } else if (schedulePreset === '1h') {
+      d.setHours(d.getHours() + 1);
+    } else {
+      d.setDate(d.getDate() + 1);
+      d.setHours(7, 30, 0, 0);
+    }
+    return d.toISOString();
+  };
+
   const handleRequestRide = async () => {
     if (!pickup || !dropoff || !routeEstimate) return;
+    if (rideMode === 'delivery' && !packageNote.trim()) {
+      setError('Please describe the package or errand item to send.');
+      return;
+    }
     setBooking(true);
     setError(null);
     try {
@@ -262,6 +329,14 @@ export default function RiderHomeScreen() {
         distanceKm: routeEstimate.distanceKm,
         durationMin: routeEstimate.durationMin,
         passengerCount,
+        rideMode,
+        offeredFare: offeredFare ?? fareEstimate?.total_fare,
+        packageNote: rideMode === 'delivery' ? packageNote : null,
+        recipientName: rideMode === 'delivery' ? recipientName : null,
+        recipientPhone: rideMode === 'delivery' ? recipientPhone : null,
+        scheduledFor: buildScheduledIso(),
+        repeatDays: isScheduled ? repeatDays : null,
+        paymentMethod,
       });
       setActiveRide(created);
       router.push(`/(rider)/trip/${created.id}`);
@@ -352,6 +427,42 @@ export default function RiderHomeScreen() {
 
           {error && <ErrorBanner message={error} />}
 
+          {/* Ride Mode Switcher: Drop (Charter) vs Along (Shared) vs Send (Parcel) */}
+          <View style={styles.modeSwitchRow}>
+            {(['charter', 'shared', 'delivery'] as RideMode[]).map((mode) => {
+              const active = rideMode === mode;
+              const meta = RIDE_MODE_META[mode];
+              return (
+                <Pressable
+                  key={mode}
+                  style={[styles.modeCard, active && styles.modeCardActive]}
+                  onPress={() => setRideMode(mode)}
+                >
+                  <View style={styles.modeCardTop}>
+                    <View
+                      style={[
+                        styles.modeIconWrap,
+                        active ? styles.modeIconWrapActive : styles.modeIconWrapIdle,
+                      ]}
+                    >
+                      <Ionicons
+                        name={meta.icon}
+                        size={16}
+                        color={active ? COLORS.white : BRAND_GREEN}
+                      />
+                    </View>
+                    <Text style={[styles.modeCardTitle, active && styles.modeCardTitleActive]}>
+                      {meta.shortLabel}
+                    </Text>
+                  </View>
+                  <Text style={styles.modeCardSub} numberOfLines={1}>
+                    {meta.subtitle}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
           {/* Connected Pickup & Drop-off Timeline Card */}
           <View style={styles.routeCard}>
             <View style={styles.timelineCol}>
@@ -412,34 +523,204 @@ export default function RiderHomeScreen() {
             </View>
           </View>
 
-          {/* Passenger Segmented Selector */}
-          <View style={styles.paxCard}>
-            <View style={styles.paxLeft}>
-              <View style={styles.paxIconCircle}>
-                <Ionicons name="people-outline" size={18} color={BRAND_GREEN} />
-              </View>
-              <View>
-                <Text style={styles.paxTitle}>Passengers</Text>
-                <Text style={styles.paxSub}>Standard keke fits up to 4</Text>
-              </View>
-            </View>
-
-            <View style={styles.paxSegment}>
-              {[1, 2, 3, 4].map((count) => {
-                const active = passengerCount === count;
+          {/* Quick Local Landmarks & Junctions */}
+          <View style={styles.landmarksSection}>
+            <Text style={styles.landmarksLabel}>QUICK LANDMARKS</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.landmarksScroll}
+            >
+              {suggestedLandmarks.map((landmark) => {
+                const isSelected = dropoff?.address === landmark.address;
+                const iconName =
+                  landmark.category === 'market'
+                    ? 'basket-outline'
+                    : landmark.category === 'campus'
+                      ? 'school-outline'
+                      : landmark.category === 'hub'
+                        ? 'compass-outline'
+                        : 'pin-outline';
                 return (
                   <Pressable
-                    key={count}
-                    style={[styles.paxBtn, active && styles.paxBtnActive]}
-                    onPress={() => setPassengerCount(count)}
+                    key={landmark.id}
+                    style={[
+                      styles.landmarkChip,
+                      isSelected && styles.landmarkChipActive,
+                    ]}
+                    onPress={() =>
+                      setDropoff({
+                        address: landmark.address,
+                        latitude: landmark.latitude,
+                        longitude: landmark.longitude,
+                      })
+                    }
                   >
-                    <Text style={[styles.paxBtnText, active && styles.paxBtnTextActive]}>
-                      {count}
+                    <Ionicons
+                      name={iconName}
+                      size={14}
+                      color={isSelected ? COLORS.white : BRAND_GREEN}
+                    />
+                    <Text
+                      style={[
+                        styles.landmarkChipText,
+                        isSelected && styles.landmarkChipTextActive,
+                      ]}
+                    >
+                      {landmark.shortName}
                     </Text>
                   </Pressable>
                 );
               })}
+            </ScrollView>
+          </View>
+
+          {/* Passenger Selector OR Keke Send Package Details */}
+          {rideMode === 'delivery' ? (
+            <View style={styles.packageCard}>
+              <Text style={styles.packageTitle}>📦 Package / Errand Details</Text>
+              <TextInput
+                value={packageNote}
+                onChangeText={setPackageNote}
+                placeholder="What are you sending? (e.g., food pack, medicine, keys)"
+                placeholderTextColor="#9CA3AF"
+                style={styles.packageInput}
+              />
+              <View style={styles.packageRow}>
+                <TextInput
+                  value={recipientName}
+                  onChangeText={setRecipientName}
+                  placeholder="Recipient name"
+                  placeholderTextColor="#9CA3AF"
+                  style={[styles.packageInput, styles.packageHalf]}
+                />
+                <TextInput
+                  value={recipientPhone}
+                  onChangeText={setRecipientPhone}
+                  placeholder="Recipient phone"
+                  placeholderTextColor="#9CA3AF"
+                  keyboardType="phone-pad"
+                  style={[styles.packageInput, styles.packageHalf]}
+                />
+              </View>
             </View>
+          ) : (
+            <View style={styles.paxCard}>
+              <View style={styles.paxLeft}>
+                <View style={styles.paxIconCircle}>
+                  <Ionicons name="people-outline" size={18} color={BRAND_GREEN} />
+                </View>
+                <View>
+                  <Text style={styles.paxTitle}>
+                    {rideMode === 'shared' ? 'Seats Needed' : 'Passengers'}
+                  </Text>
+                  <Text style={styles.paxSub}>
+                    {rideMode === 'shared'
+                      ? 'Share keke & pay per seat'
+                      : 'Standard keke fits up to 4'}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.paxSegment}>
+                {[1, 2, 3, 4].map((count) => {
+                  const active = passengerCount === count;
+                  return (
+                    <Pressable
+                      key={count}
+                      style={[styles.paxBtn, active && styles.paxBtnActive]}
+                      onPress={() => setPassengerCount(count)}
+                    >
+                      <Text style={[styles.paxBtnText, active && styles.paxBtnTextActive]}>
+                        {count}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
+          {/* Schedule / Repeat Commute */}
+          <View style={styles.scheduleCard}>
+            <View style={styles.scheduleTop}>
+              <View style={styles.scheduleLeft}>
+                <Ionicons name="calendar-outline" size={17} color={BRAND_GREEN} />
+                <Text style={styles.scheduleTitle}>Pickup Time</Text>
+              </View>
+              <View style={styles.scheduleToggle}>
+                <Pressable
+                  style={[styles.schedToggleBtn, !isScheduled && styles.schedToggleActive]}
+                  onPress={() => setIsScheduled(false)}
+                >
+                  <Text
+                    style={[styles.schedToggleText, !isScheduled && styles.schedToggleTextActive]}
+                  >
+                    Now
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.schedToggleBtn, isScheduled && styles.schedToggleActive]}
+                  onPress={() => setIsScheduled(true)}
+                >
+                  <Text
+                    style={[styles.schedToggleText, isScheduled && styles.schedToggleTextActive]}
+                  >
+                    Schedule
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {isScheduled && (
+              <View style={styles.scheduleBody}>
+                <View style={styles.presetRow}>
+                  {(
+                    [
+                      { key: '30m', label: 'In 30 min' },
+                      { key: '1h', label: 'In 1 hr' },
+                      { key: 'tmrw', label: 'Tmrw 7:30 AM' },
+                    ] as const
+                  ).map((p) => (
+                    <Pressable
+                      key={p.key}
+                      style={[
+                        styles.presetChip,
+                        schedulePreset === p.key && styles.presetChipActive,
+                      ]}
+                      onPress={() => setSchedulePreset(p.key)}
+                    >
+                      <Text
+                        style={[
+                          styles.presetChipText,
+                          schedulePreset === p.key && styles.presetChipTextActive,
+                        ]}
+                      >
+                        {p.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                <Text style={styles.repeatLabel}>Repeat commute (optional):</Text>
+                <View style={styles.daysRow}>
+                  {WEEKDAY_OPTIONS.map((day) => {
+                    const active = repeatDays.includes(day);
+                    return (
+                      <Pressable
+                        key={day}
+                        style={[styles.dayChip, active && styles.dayChipActive]}
+                        onPress={() => toggleRepeatDay(day)}
+                      >
+                        <Text style={[styles.dayChipText, active && styles.dayChipTextActive]}>
+                          {day}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
           </View>
 
           {calculating && (
@@ -450,13 +731,83 @@ export default function RiderHomeScreen() {
           )}
 
           {fareEstimate && routeEstimate && !calculating && (
-            <FareBreakdownCard
-              estimate={fareEstimate}
-              distanceKm={routeEstimate.distanceKm}
-              durationMin={routeEstimate.durationMin}
-              passengerCount={passengerCount}
-            />
+            <>
+              <FareBreakdownCard
+                estimate={fareEstimate}
+                distanceKm={routeEstimate.distanceKm}
+                durationMin={routeEstimate.durationMin}
+                passengerCount={passengerCount}
+                rideMode={rideMode}
+                offeredFare={offeredFare}
+              />
+
+              {/* Fare Negotiation ("Make an Offer") */}
+              <View style={styles.offerCard}>
+                <View style={styles.offerHeader}>
+                  <Text style={styles.offerTitle}>Make an Offer</Text>
+                  <Text style={styles.offerHint}>
+                    {offeredFare !== null &&
+                    Math.round(offeredFare) !== Math.round(fareEstimate.total_fare)
+                      ? offeredFare > fareEstimate.total_fare
+                        ? `+${formatCurrency(offeredFare - fareEstimate.total_fare)} above suggested`
+                        : `${formatCurrency(fareEstimate.total_fare - offeredFare)} below suggested`
+                      : 'Adjust fare in ₦50 steps'}
+                  </Text>
+                </View>
+
+                <View style={styles.offerControls}>
+                  <Pressable
+                    style={styles.offerStepBtn}
+                    onPress={() => handleAdjustOffer(-50)}
+                  >
+                    <Text style={styles.offerStepText}>−₦50</Text>
+                  </Pressable>
+
+                  <View style={styles.offerValueBox}>
+                    <Text style={styles.offerValueText}>
+                      {formatCurrency(offeredFare ?? fareEstimate.total_fare)}
+                    </Text>
+                  </View>
+
+                  <Pressable
+                    style={[styles.offerStepBtn, styles.offerStepBtnPlus]}
+                    onPress={() => handleAdjustOffer(50)}
+                  >
+                    <Text style={styles.offerStepTextPlus}>+₦50</Text>
+                  </Pressable>
+                </View>
+              </View>
+            </>
           )}
+
+          {/* Payment Method Toggle (Cash / Wallet / Transfer) */}
+          <View style={styles.payRow}>
+            {(
+              [
+                { key: 'cash', label: 'Cash', icon: 'cash-outline' },
+                { key: 'wallet', label: 'Wallet', icon: 'wallet-outline' },
+                { key: 'transfer', label: 'Transfer', icon: 'swap-horizontal-outline' },
+              ] as const
+            ).map((opt) => {
+              const active = paymentMethod === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  style={[styles.payChip, active && styles.payChipActive]}
+                  onPress={() => setPaymentMethod(opt.key)}
+                >
+                  <Ionicons
+                    name={opt.icon}
+                    size={15}
+                    color={active ? BRAND_GREEN : '#6B7280'}
+                  />
+                  <Text style={[styles.payChipText, active && styles.payChipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
 
           {/* Primary CTA */}
           <Pressable
@@ -474,7 +825,9 @@ export default function RiderHomeScreen() {
               <View style={styles.bookBtnInner}>
                 <Text style={styles.bookBtnText}>
                   {fareEstimate
-                    ? `Request Tricycle • ${formatCurrency(fareEstimate.total_fare)}`
+                    ? `Request ${RIDE_MODE_META[rideMode].shortLabel} • ${formatCurrency(
+                        offeredFare ?? fareEstimate.total_fare
+                      )}`
                     : 'Request Tricycle'}
                 </Text>
                 <Ionicons name="arrow-forward" size={18} color={COLORS.white} />
@@ -564,6 +917,163 @@ const styles = StyleSheet.create({
     color: BRAND_GREEN,
   },
 
+  // Ride Mode Switcher
+  modeSwitchRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  modeCard: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: '#E5E7EB',
+    padding: 10,
+    gap: 4,
+  },
+  modeCardActive: {
+    backgroundColor: '#ECFDF5',
+    borderColor: BRAND_GREEN,
+  },
+  modeCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  modeIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeIconWrapActive: {
+    backgroundColor: BRAND_GREEN,
+  },
+  modeIconWrapIdle: {
+    backgroundColor: '#E7F5EE',
+  },
+  modeCardTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#111827',
+  },
+  modeCardTitleActive: {
+    color: BRAND_GREEN,
+  },
+  modeCardSub: {
+    fontSize: 11,
+    color: '#6B7280',
+  },
+
+  // Quick Local Landmarks
+  landmarksSection: {
+    gap: 6,
+  },
+  landmarksLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#6B7280',
+    letterSpacing: 0.7,
+    marginLeft: 2,
+  },
+  landmarksScroll: {
+    gap: 8,
+    paddingVertical: 2,
+  },
+  landmarkChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: RADII.full,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  landmarkChipActive: {
+    backgroundColor: BRAND_GREEN,
+    borderColor: BRAND_GREEN,
+  },
+  landmarkChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1F2937',
+  },
+  landmarkChipTextActive: {
+    color: COLORS.white,
+  },
+
+  // Offer Negotiation Card
+  offerCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    padding: 12,
+    gap: 10,
+  },
+  offerHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  offerTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#111827',
+  },
+  offerHint: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: BRAND_GREEN,
+  },
+  offerControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  offerStepBtn: {
+    paddingHorizontal: 16,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offerStepBtnPlus: {
+    backgroundColor: '#E7F5EE',
+    borderColor: '#A7F3D0',
+  },
+  offerStepText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#334155',
+  },
+  offerStepTextPlus: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: BRAND_GREEN,
+  },
+  offerValueBox: {
+    flex: 1,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offerValueText: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#111827',
+  },
+
   // Connected Route Timeline Card
   routeCard: {
     flexDirection: 'row',
@@ -644,6 +1154,144 @@ const styles = StyleSheet.create({
     backgroundColor: '#E5E7EB',
   },
 
+  // Package Delivery Card (Keke Send)
+  packageCard: {
+    backgroundColor: '#EFF6FF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    padding: 12,
+    gap: 8,
+  },
+  packageTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#1E40AF',
+  },
+  packageRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  packageHalf: {
+    flex: 1,
+  },
+  packageInput: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DBEAFE',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    color: '#111827',
+  },
+
+  // Schedule / Repeat Commute Card
+  scheduleCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    padding: 12,
+    gap: 10,
+  },
+  scheduleTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  scheduleLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  scheduleTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#111827',
+  },
+  scheduleToggle: {
+    flexDirection: 'row',
+    backgroundColor: '#E5E7EB',
+    borderRadius: 10,
+    padding: 2,
+  },
+  schedToggleBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  schedToggleActive: {
+    backgroundColor: '#FFFFFF',
+  },
+  schedToggleText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#4B5563',
+  },
+  schedToggleTextActive: {
+    color: BRAND_GREEN,
+  },
+  scheduleBody: {
+    gap: 8,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  presetChip: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 10,
+    paddingVertical: 7,
+    alignItems: 'center',
+  },
+  presetChipActive: {
+    backgroundColor: '#E7F5EE',
+    borderColor: BRAND_GREEN,
+  },
+  presetChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#374151',
+  },
+  presetChipTextActive: {
+    color: BRAND_GREEN,
+  },
+  repeatLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#6B7280',
+  },
+  daysRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  dayChip: {
+    flex: 1,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    alignItems: 'center',
+  },
+  dayChipActive: {
+    backgroundColor: BRAND_GREEN,
+    borderColor: BRAND_GREEN,
+  },
+  dayChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#4B5563',
+  },
+  dayChipTextActive: {
+    color: '#FFFFFF',
+  },
+
   // Passenger Selector
   paxCard: {
     flexDirection: 'row',
@@ -716,6 +1364,36 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   calcText: { fontSize: 13, color: COLORS.textSecondary },
+
+  // Payment Method Row
+  payRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  payChip: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 12,
+    paddingVertical: 10,
+  },
+  payChipActive: {
+    backgroundColor: '#ECFDF5',
+    borderColor: BRAND_GREEN,
+  },
+  payChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#4B5563',
+  },
+  payChipTextActive: {
+    color: BRAND_GREEN,
+  },
 
   // Primary CTA
   bookBtn: {

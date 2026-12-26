@@ -16,7 +16,11 @@ import { MapCanvas } from '../../src/components/MapCanvas';
 import { IncomingRequestModal } from '../../src/components/IncomingRequestModal';
 import { ErrorBanner } from '../../src/components/StateViews';
 import { setDriverOnlineStatus } from '../../src/services/driverService';
-import { acceptRide, getActiveRideForUser } from '../../src/services/rideService';
+import {
+  acceptRide,
+  counterOfferRide,
+  getActiveRideForUser,
+} from '../../src/services/rideService';
 import { COLORS, RADII, SPACING } from '../../src/lib/theme';
 import type { Ride } from '../../src/types/database';
 
@@ -76,6 +80,15 @@ export default function DriverHomeScreen() {
       incoming.declineCurrent();
     } finally {
       setAccepting(false);
+    }
+  };
+
+  const handleCounterOffer = async (rideId: string, counterFare: number) => {
+    setError(null);
+    try {
+      await counterOfferRide(rideId, counterFare);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send counter-offer');
     }
   };
 
@@ -157,6 +170,7 @@ export default function DriverHomeScreen() {
         secondsRemaining={incoming.secondsRemaining}
         accepting={accepting}
         onAccept={(id) => void handleAccept(id)}
+        onCounterOffer={(id, fare) => void handleCounterOffer(id, fare)}
         onDecline={incoming.declineCurrent}
       />
     </SafeAreaView>

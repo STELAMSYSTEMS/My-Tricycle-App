@@ -16,14 +16,22 @@ import { DraggableBottomSheet } from '../../../src/components/DraggableBottomShe
 import { RideStatusStepper } from '../../../src/components/RideStatusStepper';
 import { RideChatModal } from '../../../src/components/RideChatModal';
 import { RatingModal } from '../../../src/components/RatingModal';
+import { TripSafetyBar } from '../../../src/components/TripSafetyBar';
 import { EmptyState, ErrorBanner, LoadingView } from '../../../src/components/StateViews';
+import { Ionicons } from '@expo/vector-icons';
 import {
   getMyRatingForRide,
+  respondToCounterOffer,
   submitRideRating,
   updateRideStatus,
 } from '../../../src/services/rideService';
+import {
+  isDriverFavorited,
+  toggleFavoriteDriver,
+} from '../../../src/services/favoriteDriverService';
 import { formatCurrency, formatDistance, formatDuration } from '../../../src/lib/geo';
 import { COLORS, RADII, SPACING } from '../../../src/lib/theme';
+import { RIDE_MODE_META } from '../../../src/types/ride';
 
 export default function RiderTripScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -34,9 +42,38 @@ export default function RiderTripScreen() {
   const [chatOpen, setChatOpen] = useState(false);
   const [showRating, setShowRating] = useState(false);
   const [hasRated, setHasRated] = useState(false);
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [togglingFav, setTogglingFav] = useState(false);
   const [submittingRating, setSubmittingRating] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user?.id || !ride?.driver_id) return;
+    isDriverFavorited(user.id, ride.driver_id)
+      .then((fav) => setIsFavorite(fav))
+      .catch(() => {});
+  }, [user?.id, ride?.driver_id]);
+
+  const handleToggleFavorite = async () => {
+    if (!user?.id || !ride?.driver_id || !ride?.driver) return;
+    setTogglingFav(true);
+    try {
+      const next = await toggleFavoriteDriver({
+        riderId: user.id,
+        driverId: ride.driver_id,
+        driverName: ride.driver.full_name,
+        tricyclePlate: ride.driver_profile?.tricycle_plate ?? '',
+        bodyNumber: ride.driver_profile?.body_number ?? '',
+        ratingAvg: Number(ride.driver.rating_avg ?? 5),
+      });
+      setIsFavorite(next);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not update favorites');
+    } finally {
+      setTogglingFav(false);
+    }
+  };
 
   useEffect(() => {
     if (!ride || !user?.id || ride.status !== 'completed') return;
@@ -148,18 +185,32 @@ export default function RiderTripScreen() {
 
         {ride.driver && ride.driver_profile ? (
           <View style={styles.driverCard}>
-            <View style={styles.driverInfo}>
-              <Text style={styles.driverName}>{ride.driver.full_name}</Text>
-              <Text style={styles.driverRating}>
-                ★ {Number(ride.driver.rating_avg).toFixed(1)} ({ride.driver.rating_count})
-              </Text>
-              <Text style={styles.vehicleMeta}>
-                Plate: {ride.driver_profile.tricycle_plate || 'N/A'} • Body:{' '}
-                {ride.driver_profile.body_number || 'N/A'}
-              </Text>
-              {ride.driver_profile.permit_ref ? (
-                <Text style={styles.permitText}>Permit: {ride.driver_profile.permit_ref}</Text>
-              ) : null}
+            <View style={styles.driverTopRow}>
+              <View style={styles.driverInfo}>
+                <Text style={styles.driverName}>{ride.driver.full_name}</Text>
+                <Text style={styles.driverRating}>
+                  ★ {Number(ride.driver.rating_avg).toFixed(1)} ({ride.driver.rating_count})
+                </Text>
+                <Text style={styles.vehicleMeta}>
+                  Plate: {ride.driver_profile.tricycle_plate || 'N/A'} • Body:{' '}
+                  {ride.driver_profile.body_number || 'N/A'}
+                </Text>
+                {ride.driver_profile.permit_ref ? (
+                  <Text style={styles.permitText}>Permit: {ride.driver_profile.permit_ref}</Text>
+                ) : null}
+              </View>
+              <Pressable
+                style={styles.favBtn}
+                onPress={() => void handleToggleFavorite()}
+                disabled={togglingFav}
+                accessibilityLabel={isFavorite ? 'Remove favorite driver' : 'Save favorite driver'}
+              >
+                <Ionicons
+                  name={isFavorite ? 'heart' : 'heart-outline'}
+                  size={22}
+                  color={isFavorite ? COLORS.danger : COLORS.primaryDark}
+                />
+              </Pressable>
             </View>
             <View style={styles.contactBtns}>
               {canChat && (
@@ -177,14 +228,53 @@ export default function RiderTripScreen() {
         ) : ride.status === 'requested' ? (
           <View style={styles.searchingBox}>
             <Text style={styles.searchingText}>
-              Notifying verified tricycle drivers nearby...
+              Notifying verified keke drivers nearby...
             </Text>
+          </View>
+        ) : null}
+
+        {ride.start_pin && (ride.status === 'accepted' || ride.status === 'arriving') ? (
+          <View style={styles.pinCard}>
+            <View>
+              <Text style={styles.pinLabel}>RIDE START PIN</Text>
+              <Text style={styles.pinHint}>Share with your driver at pickup</Text>
+            </View>
+            <View style={styles.pinValueBox}>
+              <Text style={styles.pinValue}>{ride.start_pin}</Text>
+            </View>
+          </View>
+        ) : null}
+
+        {ride.status === 'requested' && ride.driver_counter_fare ? (
+          <View style={styles.counterOfferCard}>
+            <Text style={styles.counterTitle}>
+              Driver proposed {formatCurrency(Number(ride.driver_counter_fare))}
+            </Text>
+            <Text style={styles.counterSub}>
+              Your current offer: {formatCurrency(Number(ride.offered_fare ?? ride.estimated_fare))}
+            </Text>
+            <View style={styles.counterActions}>
+              <Pressable
+                style={styles.counterDeclineBtn}
+                onPress={() => void respondToCounterOffer(ride.id, false)}
+              >
+                <Text style={styles.counterDeclineText}>Decline</Text>
+              </Pressable>
+              <Pressable
+                style={styles.counterAcceptBtn}
+                onPress={() => void respondToCounterOffer(ride.id, true)}
+              >
+                <Text style={styles.counterAcceptText}>Accept Offer</Text>
+              </Pressable>
+            </View>
           </View>
         ) : null}
 
         <View style={styles.summaryCard}>
           <View style={styles.summaryRow}>
-            <Text style={styles.summaryLabel}>Fare</Text>
+            <Text style={styles.summaryLabel}>
+              {RIDE_MODE_META[ride.ride_mode ?? 'charter'].label} Fare
+            </Text>
             <Text style={styles.fareValue}>
               {formatCurrency(Number(ride.final_fare ?? ride.estimated_fare))}
             </Text>
@@ -199,7 +289,29 @@ export default function RiderTripScreen() {
           <Text style={styles.addressLine} numberOfLines={2}>
             🏁 {ride.dropoff_address}
           </Text>
+          {ride.ride_mode === 'delivery' && ride.package_note ? (
+            <Text style={styles.deliveryLine}>
+              📦 {ride.package_note}
+              {ride.recipient_name ? ` → ${ride.recipient_name}` : ''}
+              {ride.recipient_phone ? ` (${ride.recipient_phone})` : ''}
+            </Text>
+          ) : null}
+          {ride.scheduled_for ? (
+            <Text style={styles.scheduleLine}>
+              🗓 Scheduled: {new Date(ride.scheduled_for).toLocaleString()}
+              {ride.repeat_days?.length ? ` • ${ride.repeat_days.join(', ')}` : ''}
+            </Text>
+          ) : null}
         </View>
+
+        {user?.id && ride.status !== 'cancelled' && ride.status !== 'completed' && (
+          <TripSafetyBar
+            ride={ride}
+            currentUserId={user.id}
+            role="rider"
+            liveCoords={driverCoords}
+          />
+        )}
 
         {canCancel && (
           <Pressable
@@ -279,7 +391,21 @@ const styles = StyleSheet.create({
     padding: SPACING.md,
     gap: SPACING.sm,
   },
-  driverInfo: { gap: 2 },
+  driverTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  driverInfo: { flex: 1, gap: 2 },
+  favBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   driverName: { fontSize: 16, fontWeight: '800', color: COLORS.primaryDark },
   driverRating: { fontSize: 13, fontWeight: '700', color: COLORS.text },
   vehicleMeta: { fontSize: 13, fontWeight: '600', color: COLORS.text },
@@ -299,6 +425,61 @@ const styles = StyleSheet.create({
     borderRadius: RADII.md,
   },
   searchingText: { color: COLORS.text, fontWeight: '700', textAlign: 'center', fontSize: 13 },
+  pinCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    borderRadius: RADII.md,
+    padding: SPACING.md,
+  },
+  pinLabel: { fontSize: 11, fontWeight: '800', color: '#92400E', letterSpacing: 0.8 },
+  pinHint: { fontSize: 12, color: '#78350F', marginTop: 2 },
+  pinValueBox: {
+    backgroundColor: COLORS.white,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+  },
+  pinValue: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: '#111827',
+    letterSpacing: 4,
+  },
+  counterOfferCard: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#0E8A54',
+    borderRadius: RADII.md,
+    padding: SPACING.md,
+    gap: 6,
+  },
+  counterTitle: { fontSize: 15, fontWeight: '800', color: '#065F46' },
+  counterSub: { fontSize: 12, color: COLORS.textSecondary },
+  counterActions: { flexDirection: 'row', gap: SPACING.sm, marginTop: 4 },
+  counterDeclineBtn: {
+    flex: 1,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADII.sm,
+    paddingVertical: SPACING.sm,
+    alignItems: 'center',
+  },
+  counterDeclineText: { color: COLORS.textSecondary, fontWeight: '700' },
+  counterAcceptBtn: {
+    flex: 1,
+    backgroundColor: '#0E8A54',
+    borderRadius: RADII.sm,
+    paddingVertical: SPACING.sm,
+    alignItems: 'center',
+  },
+  counterAcceptText: { color: COLORS.white, fontWeight: '800' },
   summaryCard: {
     backgroundColor: COLORS.surfaceMuted,
     borderRadius: RADII.md,
@@ -310,6 +491,8 @@ const styles = StyleSheet.create({
   fareValue: { fontSize: 20, fontWeight: '800', color: COLORS.primary },
   routeMeta: { fontSize: 12, color: COLORS.textSecondary },
   addressLine: { fontSize: 13, color: COLORS.text, fontWeight: '600' },
+  deliveryLine: { fontSize: 12, color: '#1E40AF', fontWeight: '700', marginTop: 2 },
+  scheduleLine: { fontSize: 12, color: '#92400E', fontWeight: '700', marginTop: 2 },
   cancelBtn: {
     borderWidth: 1,
     borderColor: COLORS.danger,

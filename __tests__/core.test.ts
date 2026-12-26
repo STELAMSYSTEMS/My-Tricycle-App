@@ -8,6 +8,7 @@ import {
   formatDistance,
   formatDuration,
   haversineKm,
+  roundToNearest50,
 } from '../src/lib/geo.ts';
 import { createChunkedStore, type KeyValueStore } from '../src/lib/chunkedStore.ts';
 import {
@@ -15,6 +16,16 @@ import {
   getNextDriverStatus,
   isActiveRideStatus,
 } from '../src/types/ride.ts';
+import {
+  buildLiveTripShareMessage,
+  buildMapsPinUrl,
+  buildSosMessage,
+  buildWhatsAppUrl,
+  generateReferralCode,
+  generateRidePin,
+  isValidReferralCode,
+  verifyRidePin,
+} from '../src/lib/safety.ts';
 
 describe('Geo & Fare helpers', () => {
   it('computes Haversine distance accurately between two coordinates', () => {
@@ -53,6 +64,35 @@ describe('Geo & Fare helpers', () => {
     assert.equal(nightTrip.extra_passenger_charge, 10);
     assert.equal(nightTrip.night_multiplier, 1.2);
     assert.equal(nightTrip.total_fare, 97.2);
+  });
+
+  it('calculates shared (Along) seat fare lower than charter (Drop) and rounded to nearest 50', () => {
+    const rule = {
+      id: 'rule-ng',
+      name: 'Standard Local Keke Tariff',
+      base_fare: 200,
+      per_km_rate: 150,
+      per_min_rate: 20,
+      minimum_fare: 300,
+      night_surcharge_multiplier: 1.2,
+      surge_multiplier: 1.0,
+      extra_passenger_fee: 100,
+    };
+
+    const charter = computeLocalFareEstimate(rule, 4, 12, 1, false, 'charter');
+    const shared = computeLocalFareEstimate(rule, 4, 12, 1, false, 'shared');
+
+    assert.equal(charter.ride_mode, 'charter');
+    assert.equal(shared.ride_mode, 'shared');
+    assert.ok(shared.total_fare < charter.total_fare, 'Shared seat should be cheaper than charter');
+    assert.equal(shared.total_fare % 50, 0, 'Shared fare should round to nearest ₦50');
+    assert.equal(roundToNearest50(424), 400);
+    assert.equal(roundToNearest50(426), 450);
+
+    const delivery = computeLocalFareEstimate(rule, 4, 12, 1, false, 'delivery');
+    assert.equal(delivery.ride_mode, 'delivery');
+    assert.equal(delivery.extra_passenger_charge, 150);
+    assert.equal(delivery.total_fare % 50, 0);
   });
 
   it('formats currency, distance, and duration cleanly', () => {
@@ -121,5 +161,93 @@ describe('Chunked SecureStore adapter', () => {
     await store.removeItem('sb-session');
     assert.equal(backend.map.size, 0);
     assert.equal(await store.getItem('sb-session'), null);
+  });
+});
+
+describe('Safety & WhatsApp share helpers', () => {
+  const sampleRide = {
+    id: 'ride-123',
+    rider_id: 'rider-1',
+    driver_id: 'driver-1',
+    fare_rule_id: 'default',
+    status: 'in_progress' as const,
+    pickup_lat: 6.2787,
+    pickup_lng: 5.6059,
+    pickup_address: 'Ugbor Junction, Benin City',
+    dropoff_lat: 6.335,
+    dropoff_lng: 5.6275,
+    dropoff_address: 'Ring Road, Benin City',
+    passenger_count: 1,
+    estimated_fare: 850,
+    final_fare: null,
+    distance_km: 6.8,
+    duration_min: 18,
+    requested_at: '2026-12-27T00:00:00.000Z',
+    accepted_at: '2026-12-27T00:01:00.000Z',
+    arriving_at: null,
+    started_at: '2026-12-27T00:05:00.000Z',
+    completed_at: null,
+    cancelled_at: null,
+    cancel_reason: null,
+    cancelled_by: null,
+    created_at: '2026-12-27T00:00:00.000Z',
+    updated_at: '2026-12-27T00:05:00.000Z',
+    driver: {
+      id: 'driver-1',
+      full_name: 'Osaze O.',
+      phone: '+2348000000000',
+      rating_avg: 4.9,
+      rating_count: 24,
+    },
+    driver_profile: {
+      user_id: 'driver-1',
+      tricycle_plate: 'BEN-419-KE',
+      body_number: 'TODA-08',
+      permit_ref: 'EDO-2026-112',
+      vehicle_notes: 'Yellow keke',
+      current_lat: 6.301234,
+      current_lng: 5.612345,
+      heading: 90,
+      location_updated_at: '2026-12-27T00:06:00.000Z',
+    },
+  };
+
+  it('builds a WhatsApp-ready live trip share message with plate and live GPS URL', () => {
+    const msg = buildLiveTripShareMessage(sampleRide, {
+      latitude: 6.301234,
+      longitude: 5.612345,
+    });
+    assert.ok(msg.includes('BEN-419-KE'));
+    assert.ok(msg.includes('TODA-08'));
+    assert.ok(msg.includes('Osaze O.'));
+    assert.ok(msg.includes(buildMapsPinUrl({ latitude: 6.301234, longitude: 5.612345 })));
+    assert.ok(buildWhatsAppUrl(msg).startsWith('https://wa.me/?text='));
+  });
+
+  it('builds an SOS emergency message with trip ID and live coordinates', () => {
+    const sos = buildSosMessage(sampleRide, 'rider', {
+      latitude: 6.301234,
+      longitude: 5.612345,
+    });
+    assert.ok(sos.includes('SOS EMERGENCY ALERT'));
+    assert.ok(sos.includes('ride-123'));
+    assert.ok(sos.includes('BEN-419-KE'));
+    assert.ok(sos.includes('6.301234,5.612345'));
+  });
+
+  it('generates and verifies 4-digit ride start PINs', () => {
+    const pin = generateRidePin();
+    assert.match(pin, /^\d{4}$/);
+    assert.equal(verifyRidePin(pin, pin), true);
+    assert.equal(verifyRidePin(pin, '0000' === pin ? '1111' : '0000'), false);
+    assert.equal(verifyRidePin(null, ''), true);
+  });
+
+  it('generates and validates 9JA referral codes', () => {
+    const code = generateReferralCode('ab12cd34ef56');
+    assert.equal(code, '9JA-AB12CD');
+    assert.equal(isValidReferralCode(code), true);
+    assert.equal(isValidReferralCode('9ja-xyz123'), true);
+    assert.equal(isValidReferralCode('BAD-CODE'), false);
   });
 });

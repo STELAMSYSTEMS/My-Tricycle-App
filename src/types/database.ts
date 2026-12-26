@@ -1,5 +1,9 @@
 export type UserRole = 'rider' | 'driver' | 'admin';
 
+export type RideMode = 'charter' | 'shared' | 'delivery';
+
+export type PaymentMethod = 'cash' | 'wallet' | 'transfer';
+
 export type RideStatus =
   | 'requested'
   | 'accepted'
@@ -65,6 +69,17 @@ export interface Ride {
   dropoff_lng: number;
   dropoff_address: string;
   passenger_count: number;
+  ride_mode?: RideMode;
+  suggested_fare?: number | null;
+  offered_fare?: number | null;
+  driver_counter_fare?: number | null;
+  package_note?: string | null;
+  recipient_name?: string | null;
+  recipient_phone?: string | null;
+  scheduled_for?: string | null;
+  repeat_days?: string[] | null;
+  start_pin?: string | null;
+  payment_method?: PaymentMethod;
   estimated_fare: number;
   final_fare: number | null;
   distance_km: number;
@@ -99,6 +114,46 @@ export interface RideRating {
   created_at: string;
 }
 
+export interface FavoriteDriver {
+  id: string;
+  rider_id: string;
+  driver_id: string;
+  driver_name: string;
+  tricycle_plate: string;
+  body_number: string;
+  rating_avg: number;
+  created_at: string;
+}
+
+export interface Wallet {
+  user_id: string;
+  balance: number;
+  referral_code: string;
+  referred_by?: string | null;
+  updated_at: string;
+}
+
+export interface WalletTransaction {
+  id: string;
+  user_id: string;
+  type: 'topup' | 'ride_payment' | 'referral_bonus' | 'payout' | 'refund';
+  amount: number;
+  reference: string;
+  description: string;
+  created_at: string;
+}
+
+export interface PayoutRequest {
+  id: string;
+  driver_id: string;
+  amount: number;
+  bank_name: string;
+  account_number: string;
+  account_name: string;
+  status: 'pending' | 'paid' | 'rejected';
+  created_at: string;
+}
+
 export interface FareEstimateResult {
   fare_rule_id: string;
   rule_name: string;
@@ -109,6 +164,7 @@ export interface FareEstimateResult {
   surge_multiplier: number;
   night_multiplier: number;
   minimum_fare: number;
+  ride_mode?: RideMode;
   total_fare: number;
 }
 

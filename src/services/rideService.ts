@@ -10,12 +10,15 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { computeLocalFareEstimate, haversineKm, isNightHours } from '../lib/geo';
+import { generateRidePin, verifyRidePin } from '../lib/safety';
 import type {
   DriverProfile,
   FareEstimateResult,
   FareRule,
+  PaymentMethod,
   Profile,
   Ride,
+  RideMode,
   RideRating,
   RideStatus,
 } from '../types/database';
@@ -56,10 +59,18 @@ export async function estimateFare(
   distanceKm: number,
   durationMin: number,
   passengerCount: number = 1,
-  isNight: boolean = isNightHours()
+  isNight: boolean = isNightHours(),
+  rideMode: RideMode = 'charter'
 ): Promise<FareEstimateResult> {
   const rule = await getActiveFareRule();
-  return computeLocalFareEstimate(rule, distanceKm, durationMin, passengerCount, isNight);
+  return computeLocalFareEstimate(
+    rule,
+    distanceKm,
+    durationMin,
+    passengerCount,
+    isNight,
+    rideMode
+  );
 }
 
 export interface RequestRideParams {
@@ -72,6 +83,14 @@ export interface RequestRideParams {
   distanceKm: number;
   durationMin: number;
   passengerCount: number;
+  rideMode?: RideMode;
+  offeredFare?: number;
+  packageNote?: string | null;
+  recipientName?: string | null;
+  recipientPhone?: string | null;
+  scheduledFor?: string | null;
+  repeatDays?: string[] | null;
+  paymentMethod?: PaymentMethod;
 }
 
 export async function requestRide(params: RequestRideParams): Promise<Ride> {
@@ -92,8 +111,26 @@ export async function requestRide(params: RequestRideParams): Promise<Ride> {
     Math.max(params.durationMin, (safeDistanceKm / 20) * 60).toFixed(2)
   );
   const safePax = Math.max(1, Math.min(6, Math.round(params.passengerCount || 1)));
+  const rideMode: RideMode =
+    params.rideMode === 'shared'
+      ? 'shared'
+      : params.rideMode === 'delivery'
+        ? 'delivery'
+        : 'charter';
 
-  const quote = await estimateFare(safeDistanceKm, safeDurationMin, safePax, isNightHours());
+  const quote = await estimateFare(
+    safeDistanceKm,
+    safeDurationMin,
+    safePax,
+    isNightHours(),
+    rideMode
+  );
+  const minAllowedOffer = Math.max(100, Math.round(quote.minimum_fare * 0.7));
+  const finalEstimated =
+    typeof params.offeredFare === 'number' && Number.isFinite(params.offeredFare)
+      ? Math.max(minAllowedOffer, Math.round(params.offeredFare))
+      : quote.total_fare;
+
   const now = new Date().toISOString();
   const rideRef = doc(collection(db, 'rides'));
 
@@ -109,8 +146,19 @@ export async function requestRide(params: RequestRideParams): Promise<Ride> {
     dropoff_lat: params.dropoffLat,
     dropoff_lng: params.dropoffLng,
     dropoff_address: params.dropoffAddress.trim(),
-    passenger_count: safePax,
-    estimated_fare: quote.total_fare,
+    passenger_count: rideMode === 'delivery' ? 1 : safePax,
+    ride_mode: rideMode,
+    suggested_fare: quote.total_fare,
+    offered_fare: finalEstimated,
+    driver_counter_fare: null,
+    package_note: params.packageNote?.trim() || null,
+    recipient_name: params.recipientName?.trim() || null,
+    recipient_phone: params.recipientPhone?.trim() || null,
+    scheduled_for: params.scheduledFor || null,
+    repeat_days: params.repeatDays && params.repeatDays.length > 0 ? params.repeatDays : null,
+    start_pin: generateRidePin(),
+    payment_method: params.paymentMethod ?? 'cash',
+    estimated_fare: finalEstimated,
     final_fare: null,
     distance_km: safeDistanceKm,
     duration_min: safeDurationMin,
@@ -128,6 +176,66 @@ export async function requestRide(params: RequestRideParams): Promise<Ride> {
 
   await setDoc(rideRef, ride);
   return ride;
+}
+
+/**
+ * Allows a verified online driver to propose a counter-offer fare on an open request.
+ */
+export async function counterOfferRide(rideId: string, counterFare: number): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Authentication required');
+
+  const safeFare = Math.max(100, Math.round(counterFare));
+  const rideRef = doc(db, 'rides', rideId);
+
+  await runTransaction(db, async (tx) => {
+    const rideSnap = await tx.get(rideRef);
+    if (!rideSnap.exists()) throw new Error('Ride not found');
+    const ride = rideSnap.data() as Ride;
+    if (ride.status !== 'requested' || ride.driver_id !== null) {
+      throw new Error('This ride is no longer open for counter-offers');
+    }
+
+    tx.update(rideRef, {
+      driver_counter_fare: safeFare,
+      updated_at: new Date().toISOString(),
+    });
+  });
+}
+
+/**
+ * Rider accepts or declines a driver's counter-offer while the ride is still requested.
+ */
+export async function respondToCounterOffer(
+  rideId: string,
+  accept: boolean
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Authentication required');
+
+  const rideRef = doc(db, 'rides', rideId);
+  await runTransaction(db, async (tx) => {
+    const rideSnap = await tx.get(rideRef);
+    if (!rideSnap.exists()) throw new Error('Ride not found');
+    const ride = rideSnap.data() as Ride;
+    if (ride.rider_id !== uid) throw new Error('Only the rider can respond to this offer');
+    if (ride.status !== 'requested') return;
+
+    const now = new Date().toISOString();
+    if (accept && ride.driver_counter_fare) {
+      tx.update(rideRef, {
+        offered_fare: ride.driver_counter_fare,
+        estimated_fare: ride.driver_counter_fare,
+        driver_counter_fare: null,
+        updated_at: now,
+      });
+    } else {
+      tx.update(rideRef, {
+        driver_counter_fare: null,
+        updated_at: now,
+      });
+    }
+  });
 }
 
 /**
@@ -193,7 +301,8 @@ export async function acceptRide(rideId: string): Promise<Ride> {
 export async function updateRideStatus(
   rideId: string,
   newStatus: RideStatus,
-  cancelReason?: string
+  cancelReason?: string,
+  startPinAttempt?: string
 ): Promise<Ride> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Authentication required');
@@ -232,6 +341,9 @@ export async function updateRideStatus(
     if (newStatus === 'arriving') {
       patch.arriving_at = now;
     } else if (newStatus === 'in_progress') {
+      if (ride.start_pin && !verifyRidePin(ride.start_pin, startPinAttempt ?? '')) {
+        throw new Error('Incorrect 4-digit Ride PIN. Ask the passenger for the PIN shown on their screen.');
+      }
       patch.started_at = now;
     } else if (newStatus === 'completed') {
       patch.completed_at = now;

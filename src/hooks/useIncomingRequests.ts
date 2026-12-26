@@ -3,6 +3,7 @@ import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { haversineKm } from '../lib/geo';
 import { getOpenRideRequests } from '../services/driverService';
+import { alertDriverIncomingRequest } from '../services/notificationService';
 import type { Ride } from '../types/database';
 import type { Coordinates } from '../types/ride';
 
@@ -89,6 +90,7 @@ export function useIncomingRequests(
     }
 
     setSecondsRemaining(REQUEST_TIMEOUT_SECONDS);
+    alertDriverIncomingRequest();
     const timer = setInterval(() => {
       setSecondsRemaining((prev) => {
         if (prev <= 1) {

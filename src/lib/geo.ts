@@ -1,5 +1,5 @@
 import type { Coordinates } from '../types/ride';
-import type { FareEstimateResult, FareRule } from '../types/database';
+import type { FareEstimateResult, FareRule, RideMode } from '../types/database';
 
 const EARTH_RADIUS_KM = 6371;
 const AVERAGE_TRICYCLE_SPEED_KMH = 20;
@@ -30,6 +30,11 @@ export function isNightHours(date: Date = new Date()): boolean {
   return hour >= 22 || hour < 5;
 }
 
+export function roundToNearest50(amount: number): number {
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return Math.max(50, Math.round(amount / 50) * 50);
+}
+
 export function computeLocalFareEstimate(
   rule: Pick<
     FareRule,
@@ -46,7 +51,8 @@ export function computeLocalFareEstimate(
   distanceKm: number,
   durationMin: number,
   passengerCount: number = 1,
-  isNight: boolean = false
+  isNight: boolean = false,
+  rideMode: RideMode = 'charter'
 ): FareEstimateResult {
   const safeDist = Math.max(0, distanceKm);
   const safeDur = Math.max(0, durationMin);
@@ -54,8 +60,61 @@ export function computeLocalFareEstimate(
 
   const distanceCharge = Number((safeDist * rule.per_km_rate).toFixed(2));
   const timeCharge = Number((safeDur * rule.per_min_rate).toFixed(2));
-  const extraPassengerCharge = Number(((safePax - 1) * rule.extra_passenger_fee).toFixed(2));
   const nightMultiplier = isNight ? rule.night_surcharge_multiplier : 1;
+
+  if (rideMode === 'shared') {
+    // Shared ("Along") charges ~45% of the single-ride base+distance+time per seat
+    const perSeatBase = rule.base_fare * 0.45;
+    const perSeatDist = distanceCharge * 0.45;
+    const perSeatTime = timeCharge * 0.45;
+    const rawTotal =
+      (perSeatBase + perSeatDist + perSeatTime) *
+      safePax *
+      rule.surge_multiplier *
+      nightMultiplier;
+    const minShared = rule.minimum_fare * 0.5 * safePax;
+    const totalFare = Math.max(roundToNearest50(rawTotal), Number(minShared.toFixed(2)));
+
+    return {
+      fare_rule_id: rule.id,
+      rule_name: `${rule.name} • Along`,
+      base_fare: Number((perSeatBase * safePax).toFixed(2)),
+      distance_charge: Number((perSeatDist * safePax).toFixed(2)),
+      time_charge: Number((perSeatTime * safePax).toFixed(2)),
+      extra_passenger_charge: 0,
+      surge_multiplier: rule.surge_multiplier,
+      night_multiplier: nightMultiplier,
+      minimum_fare: Number(minShared.toFixed(2)),
+      ride_mode: 'shared',
+      total_fare: totalFare,
+    };
+  }
+
+  if (rideMode === 'delivery') {
+    // Keke Send (Parcel & Market Delivery): single keke rate + small flat handling fee
+    const handlingFee = 150;
+    const rawTotal =
+      (rule.base_fare + distanceCharge + timeCharge + handlingFee) *
+      rule.surge_multiplier *
+      nightMultiplier;
+    const totalFare = Math.max(roundToNearest50(rawTotal), rule.minimum_fare);
+
+    return {
+      fare_rule_id: rule.id,
+      rule_name: `${rule.name} • Send`,
+      base_fare: rule.base_fare,
+      distance_charge: distanceCharge,
+      time_charge: timeCharge,
+      extra_passenger_charge: handlingFee,
+      surge_multiplier: rule.surge_multiplier,
+      night_multiplier: nightMultiplier,
+      minimum_fare: rule.minimum_fare,
+      ride_mode: 'delivery',
+      total_fare: totalFare,
+    };
+  }
+
+  const extraPassengerCharge = Number(((safePax - 1) * rule.extra_passenger_fee).toFixed(2));
 
   const subtotal =
     (rule.base_fare + distanceCharge + timeCharge + extraPassengerCharge) *
@@ -74,6 +133,7 @@ export function computeLocalFareEstimate(
     surge_multiplier: rule.surge_multiplier,
     night_multiplier: nightMultiplier,
     minimum_fare: rule.minimum_fare,
+    ride_mode: 'charter',
     total_fare: totalFare,
   };
 }

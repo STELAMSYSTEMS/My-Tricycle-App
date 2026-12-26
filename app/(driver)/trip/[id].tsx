@@ -9,6 +9,7 @@ import {
   SafeAreaView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useAuth } from '../../../src/hooks/useAuth';
@@ -19,6 +20,7 @@ import { DraggableBottomSheet } from '../../../src/components/DraggableBottomShe
 import { RideStatusStepper } from '../../../src/components/RideStatusStepper';
 import { RideChatModal } from '../../../src/components/RideChatModal';
 import { RatingModal } from '../../../src/components/RatingModal';
+import { TripSafetyBar } from '../../../src/components/TripSafetyBar';
 import { EmptyState, ErrorBanner, LoadingView } from '../../../src/components/StateViews';
 import {
   getMyRatingForRide,
@@ -41,6 +43,7 @@ export default function DriverTripScreen() {
   const tracking = useDriverTracking(user?.id, isActive);
 
   const [updating, setUpdating] = useState(false);
+  const [pinInput, setPinInput] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [showRating, setShowRating] = useState(false);
@@ -86,7 +89,13 @@ export default function DriverTripScreen() {
     setUpdating(true);
     setActionError(null);
     try {
-      await updateRideStatus(ride.id, nextStatus);
+      await updateRideStatus(
+        ride.id,
+        nextStatus,
+        undefined,
+        nextStatus === 'in_progress' ? pinInput : undefined
+      );
+      setPinInput('');
       await refresh();
       if (nextStatus === 'completed') {
         await refreshProfile();
@@ -198,6 +207,30 @@ export default function DriverTripScreen() {
           )}
         </View>
 
+        {user?.id && isActive && (
+          <TripSafetyBar
+            ride={ride}
+            currentUserId={user.id}
+            role="driver"
+            liveCoords={tracking.currentCoords}
+          />
+        )}
+
+        {nextStatus === 'in_progress' && ride.start_pin ? (
+          <View style={styles.pinEntryCard}>
+            <Text style={styles.pinEntryLabel}>Enter Passenger 4-Digit Start PIN</Text>
+            <TextInput
+              value={pinInput}
+              onChangeText={(text) => setPinInput(text.replace(/[^0-9]/g, '').slice(0, 4))}
+              placeholder="••••"
+              placeholderTextColor="#9CA3AF"
+              keyboardType="number-pad"
+              maxLength={4}
+              style={styles.pinEntryInput}
+            />
+          </View>
+        ) : null}
+
         {nextStatus && nextLabel && (
           <Pressable
             style={styles.primaryBtn}
@@ -301,6 +334,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   primaryBtnText: { color: COLORS.white, fontWeight: '800', fontSize: 16 },
+  pinEntryCard: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    borderRadius: RADII.md,
+    padding: SPACING.md,
+    gap: 8,
+  },
+  pinEntryLabel: { fontSize: 13, fontWeight: '800', color: '#92400E', textAlign: 'center' },
+  pinEntryInput: {
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    borderRadius: 10,
+    paddingVertical: 10,
+    fontSize: 22,
+    fontWeight: '800',
+    color: '#111827',
+    textAlign: 'center',
+    letterSpacing: 8,
+  },
   cancelBtn: {
     borderWidth: 1,
     borderColor: COLORS.danger,

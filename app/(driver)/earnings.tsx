@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
+  Pressable,
   RefreshControl,
   SafeAreaView,
+  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useAuth } from '../../src/hooks/useAuth';
@@ -12,21 +16,42 @@ import {
   getDriverEarningsSummary,
   type DriverEarningsSummary,
 } from '../../src/services/driverService';
-import { EmptyState, LoadingView } from '../../src/components/StateViews';
+import {
+  listDriverPayouts,
+  NIGERIAN_BANKS,
+  requestDriverPayout,
+} from '../../src/services/walletService';
+import { EmptyState, ErrorBanner, LoadingView } from '../../src/components/StateViews';
 import { formatCurrency, formatDistance } from '../../src/lib/geo';
 import { COLORS, RADII, SPACING } from '../../src/lib/theme';
+import type { PayoutRequest } from '../../src/types/database';
 
 export default function DriverEarningsScreen() {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const [summary, setSummary] = useState<DriverEarningsSummary | null>(null);
+  const [payouts, setPayouts] = useState<PayoutRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Instant Payout Request form
+  const [showPayoutForm, setShowPayoutForm] = useState(false);
+  const [bankName, setBankName] = useState<string>(NIGERIAN_BANKS[0]);
+  const [accountNumber, setAccountNumber] = useState('');
+  const [accountName, setAccountName] = useState(profile?.full_name ?? '');
+  const [payoutAmount, setPayoutAmount] = useState('');
+  const [submittingPayout, setSubmittingPayout] = useState(false);
+  const [payoutMsg, setPayoutMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!user?.id) return;
     try {
-      const data = await getDriverEarningsSummary(user.id);
+      const [data, payoutList] = await Promise.all([
+        getDriverEarningsSummary(user.id),
+        listDriverPayouts(user.id).catch(() => []),
+      ]);
       setSummary(data);
+      setPayouts(payoutList);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -37,25 +62,36 @@ export default function DriverEarningsScreen() {
     void load();
   }, [load]);
 
+  const handleRequestPayout = async () => {
+    if (!user?.id) return;
+    setSubmittingPayout(true);
+    setError(null);
+    setPayoutMsg(null);
+    try {
+      const created = await requestDriverPayout({
+        driverId: user.id,
+        amount: Number(payoutAmount),
+        bankName,
+        accountNumber,
+        accountName,
+      });
+      setPayouts((prev) => [created, ...prev]);
+      setPayoutAmount('');
+      setShowPayoutForm(false);
+      setPayoutMsg(`Payout request of ${formatCurrency(created.amount)} submitted!`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to submit payout request');
+    } finally {
+      setSubmittingPayout(false);
+    }
+  };
+
   if (loading) return <LoadingView message="Calculating earnings..." />;
 
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.title}>Driver Earnings</Text>
-      </View>
-
-      <View style={styles.metricsRow}>
-        <View style={styles.metricCard}>
-          <Text style={styles.metricLabel}>Today</Text>
-          <Text style={styles.metricValue}>{formatCurrency(summary?.todayEarnings ?? 0)}</Text>
-          <Text style={styles.metricSub}>{summary?.todayTrips ?? 0} trips</Text>
-        </View>
-        <View style={styles.metricCard}>
-          <Text style={styles.metricLabel}>All Completed</Text>
-          <Text style={styles.metricValue}>{formatCurrency(summary?.totalEarnings ?? 0)}</Text>
-          <Text style={styles.metricSub}>{summary?.totalCompletedTrips ?? 0} trips</Text>
-        </View>
       </View>
 
       <FlatList
@@ -70,6 +106,119 @@ export default function DriverEarningsScreen() {
               void load();
             }}
           />
+        }
+        ListHeaderComponent={
+          <View style={styles.headerStack}>
+            <View style={styles.metricsRow}>
+              <View style={styles.metricCard}>
+                <Text style={styles.metricLabel}>Today</Text>
+                <Text style={styles.metricValue}>
+                  {formatCurrency(summary?.todayEarnings ?? 0)}
+                </Text>
+                <Text style={styles.metricSub}>{summary?.todayTrips ?? 0} trips</Text>
+              </View>
+              <View style={styles.metricCard}>
+                <Text style={styles.metricLabel}>All Completed</Text>
+                <Text style={styles.metricValue}>
+                  {formatCurrency(summary?.totalEarnings ?? 0)}
+                </Text>
+                <Text style={styles.metricSub}>
+                  {summary?.totalCompletedTrips ?? 0} trips
+                </Text>
+              </View>
+            </View>
+
+            {error && <ErrorBanner message={error} />}
+            {payoutMsg && <Text style={styles.successMsg}>{payoutMsg}</Text>}
+
+            <Pressable
+              style={styles.withdrawToggleBtn}
+              onPress={() => setShowPayoutForm((prev) => !prev)}
+            >
+              <Text style={styles.withdrawToggleText}>
+                {showPayoutForm ? 'Hide Withdrawal Form' : 'Withdraw Earnings to Bank'}
+              </Text>
+            </Pressable>
+
+            {showPayoutForm && (
+              <View style={styles.payoutForm}>
+                <Text style={styles.formTitle}>Instant Bank Payout Request</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.bankScroll}
+                >
+                  {NIGERIAN_BANKS.map((b) => (
+                    <Pressable
+                      key={b}
+                      style={[styles.bankChip, bankName === b && styles.bankChipActive]}
+                      onPress={() => setBankName(b)}
+                    >
+                      <Text
+                        style={[
+                          styles.bankChipText,
+                          bankName === b && styles.bankChipTextActive,
+                        ]}
+                      >
+                        {b}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+
+                <TextInput
+                  value={accountNumber}
+                  onChangeText={(t) => setAccountNumber(t.replace(/[^0-9]/g, '').slice(0, 10))}
+                  placeholder="10-digit account number"
+                  placeholderTextColor={COLORS.textMuted}
+                  keyboardType="number-pad"
+                  style={styles.input}
+                />
+                <TextInput
+                  value={accountName}
+                  onChangeText={setAccountName}
+                  placeholder="Account holder name"
+                  placeholderTextColor={COLORS.textMuted}
+                  style={styles.input}
+                />
+                <TextInput
+                  value={payoutAmount}
+                  onChangeText={setPayoutAmount}
+                  placeholder="Amount (min ₦500)"
+                  placeholderTextColor={COLORS.textMuted}
+                  keyboardType="number-pad"
+                  style={styles.input}
+                />
+                <Pressable
+                  style={styles.submitPayoutBtn}
+                  disabled={submittingPayout}
+                  onPress={() => void handleRequestPayout()}
+                >
+                  {submittingPayout ? (
+                    <ActivityIndicator color={COLORS.white} />
+                  ) : (
+                    <Text style={styles.submitPayoutText}>Request Payout</Text>
+                  )}
+                </Pressable>
+              </View>
+            )}
+
+            {payouts.length > 0 && (
+              <View style={styles.payoutHistoryBox}>
+                <Text style={styles.payoutHistoryTitle}>Recent Payouts</Text>
+                {payouts.slice(0, 3).map((p) => (
+                  <View key={p.id} style={styles.payoutRow}>
+                    <Text style={styles.payoutMeta}>
+                      {p.bank_name} • {p.account_number.slice(-4)} ({p.status})
+                    </Text>
+                    <Text style={styles.payoutAmt}>{formatCurrency(p.amount)}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
+            <Text style={styles.sectionHeading}>Completed Trips</Text>
+          </View>
         }
         ListEmptyComponent={
           <EmptyState
@@ -112,10 +261,10 @@ const styles = StyleSheet.create({
     borderBottomColor: COLORS.border,
   },
   title: { fontSize: 22, fontWeight: '800', color: COLORS.text },
+  headerStack: { gap: SPACING.md, marginBottom: SPACING.sm },
   metricsRow: {
     flexDirection: 'row',
     gap: SPACING.md,
-    padding: SPACING.lg,
   },
   metricCard: {
     flex: 1,
@@ -127,9 +276,68 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   metricLabel: { fontSize: 12, fontWeight: '700', color: COLORS.textSecondary },
-  metricValue: { fontSize: 22, fontWeight: '800', color: COLORS.primary },
+  metricValue: { fontSize: 20, fontWeight: '800', color: COLORS.primary },
   metricSub: { fontSize: 12, color: COLORS.textMuted },
-  list: { paddingHorizontal: SPACING.lg, paddingBottom: SPACING.xl, gap: SPACING.sm, flexGrow: 1 },
+  successMsg: { color: COLORS.success, fontWeight: '700', fontSize: 13 },
+  withdrawToggleBtn: {
+    backgroundColor: '#0E1726',
+    borderRadius: RADII.md,
+    paddingVertical: SPACING.md,
+    alignItems: 'center',
+  },
+  withdrawToggleText: { color: COLORS.white, fontWeight: '800', fontSize: 14 },
+  payoutForm: {
+    backgroundColor: COLORS.white,
+    borderRadius: RADII.lg,
+    padding: SPACING.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: SPACING.sm,
+  },
+  formTitle: { fontSize: 14, fontWeight: '800', color: COLORS.text },
+  bankScroll: { gap: 6 },
+  bankChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: RADII.full,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  bankChipActive: { backgroundColor: '#ECFDF5', borderColor: '#0E8A54' },
+  bankChipText: { fontSize: 12, fontWeight: '700', color: COLORS.textSecondary },
+  bankChipTextActive: { color: '#0E8A54' },
+  input: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADII.sm,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: COLORS.text,
+  },
+  submitPayoutBtn: {
+    backgroundColor: '#0E8A54',
+    borderRadius: RADII.sm,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  submitPayoutText: { color: COLORS.white, fontWeight: '800' },
+  payoutHistoryBox: {
+    backgroundColor: COLORS.white,
+    borderRadius: RADII.md,
+    padding: SPACING.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 6,
+  },
+  payoutHistoryTitle: { fontSize: 12, fontWeight: '800', color: COLORS.textSecondary },
+  payoutRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  payoutMeta: { fontSize: 12, color: COLORS.text },
+  payoutAmt: { fontSize: 12, fontWeight: '800', color: COLORS.primary },
+  sectionHeading: { fontSize: 14, fontWeight: '800', color: COLORS.textSecondary },
+  list: { padding: SPACING.lg, gap: SPACING.sm, flexGrow: 1 },
   rideCard: {
     backgroundColor: COLORS.white,
     borderRadius: RADII.md,

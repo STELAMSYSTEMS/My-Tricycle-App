@@ -69,16 +69,24 @@ service cloud.firestore {
 
       allow update: if isAdmin() || (
         isSignedIn() && (
-          // Rider cancelling before in_progress
+          // Rider cancelling before in_progress or responding to a counter-offer
           (resource.data.rider_id == request.auth.uid &&
             resource.data.status in ['requested', 'accepted', 'arriving'] &&
             request.resource.data.status == 'cancelled') ||
-          // Verified online driver accepting an open requested ride
+          (resource.data.rider_id == request.auth.uid &&
+            resource.data.status == 'requested' &&
+            request.resource.data.status == 'requested' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['offered_fare', 'estimated_fare', 'driver_counter_fare', 'updated_at'])) ||
+          // Verified online driver accepting or counter-offering an open requested ride
           (resource.data.status == 'requested' &&
             resource.data.driver_id == null &&
             isVerifiedOnlineDriver() &&
             request.resource.data.driver_id == request.auth.uid &&
             request.resource.data.status == 'accepted') ||
+          (resource.data.status == 'requested' &&
+            resource.data.driver_id == null &&
+            isVerifiedOnlineDriver() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driver_counter_fare', 'updated_at'])) ||
           // Assigned driver advancing or cancelling
           (resource.data.driver_id == request.auth.uid &&
             resource.data.status in ['accepted', 'arriving', 'in_progress'])
@@ -113,6 +121,43 @@ service cloud.firestore {
         request.resource.data.rater_id != request.resource.data.ratee_id &&
         request.resource.data.score >= 1 &&
         request.resource.data.score <= 5;
+    }
+
+    // EMERGENCY SOS ALERTS
+    match /sos_alerts/{alertId} {
+      allow read: if isSignedIn() && (
+        resource.data.triggered_by == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.triggered_by == request.auth.uid &&
+        request.resource.data.status == 'open';
+      allow update: if isAdmin();
+    }
+
+    // FAVORITE DRIVERS
+    match /favorite_drivers/{favId} {
+      allow read, delete: if isSignedIn() && resource.data.rider_id == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.rider_id == request.auth.uid;
+    }
+
+    // WALLETS & REFERRALS
+    match /wallets/{userId} {
+      allow read, write: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    match /wallet_transactions/{txId} {
+      allow read: if isSignedIn() && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && request.resource.data.user_id == request.auth.uid;
+    }
+
+    // DRIVER PAYOUT REQUESTS
+    match /payout_requests/{payoutId} {
+      allow read: if isSignedIn() && (resource.data.driver_id == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() &&
+        request.resource.data.driver_id == request.auth.uid &&
+        request.resource.data.status == 'pending';
+      allow update: if isAdmin();
     }
   }
 }

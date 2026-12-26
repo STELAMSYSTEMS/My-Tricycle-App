@@ -1,4 +1,4 @@
-import type { DriverProfile, Profile, Ride, RideStatus } from './database';
+import type { DriverProfile, Profile, Ride, RideMode, RideStatus } from './database';
 
 export interface Coordinates {
   latitude: number;
@@ -10,6 +10,48 @@ export interface PlaceSelection {
   latitude: number;
   longitude: number;
 }
+
+export type LandmarkCategory = 'junction' | 'market' | 'campus' | 'hub';
+
+export interface LocalLandmark {
+  id: string;
+  shortName: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  category: LandmarkCategory;
+}
+
+export const WEEKDAY_OPTIONS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+
+export const RIDE_MODE_META: Record<
+  RideMode,
+  {
+    label: string;
+    shortLabel: string;
+    subtitle: string;
+    icon: 'car-sport' | 'people' | 'cube';
+  }
+> = {
+  charter: {
+    label: 'Drop (Charter)',
+    shortLabel: 'Drop',
+    subtitle: 'Whole keke',
+    icon: 'car-sport',
+  },
+  shared: {
+    label: 'Along (Shared)',
+    shortLabel: 'Along',
+    subtitle: 'Pay per seat',
+    icon: 'people',
+  },
+  delivery: {
+    label: 'Keke Send (Parcel)',
+    shortLabel: 'Send',
+    subtitle: 'Parcel & market',
+    icon: 'cube',
+  },
+};
 
 export interface RouteEstimate {
   distanceKm: number;
