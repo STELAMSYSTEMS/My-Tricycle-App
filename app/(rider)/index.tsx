@@ -553,48 +553,46 @@ export default function RiderHomeScreen() {
         ? pickup.address
         : 'Current location';
 
-  // Sticky Pinned Footer (always visible inside DraggableBottomSheet)
-  const stickyFooter = (
+  // Sticky Pinned Footer — only shown once a destination is selected
+  const stickyFooter = dropoff ? (
     <View style={styles.stickyFooter}>
-      {dropoff && (
-        <View style={styles.payRow}>
-          {(
-            [
-              { key: 'cash', label: 'Cash', icon: 'cash-outline' as const },
-              {
-                key: 'wallet',
-                label:
-                  walletBalance !== null
-                    ? `Wallet • ${formatCurrency(walletBalance)}`
-                    : 'Wallet',
-                icon: 'wallet-outline' as const,
-              },
-              { key: 'transfer', label: 'Transfer', icon: 'swap-horizontal-outline' as const },
-            ] as const
-          ).map((opt) => {
-            const active = paymentMethod === opt.key;
-            return (
-              <Pressable
-                key={opt.key}
-                style={[styles.payChip, active && styles.payChipActive]}
-                onPress={() => setPaymentMethod(opt.key)}
+      <View style={styles.payRow}>
+        {(
+          [
+            { key: 'cash', label: 'Cash', icon: 'cash-outline' as const },
+            {
+              key: 'wallet',
+              label:
+                walletBalance !== null
+                  ? `Wallet • ${formatCurrency(walletBalance)}`
+                  : 'Wallet',
+              icon: 'wallet-outline' as const,
+            },
+            { key: 'transfer', label: 'Transfer', icon: 'swap-horizontal-outline' as const },
+          ] as const
+        ).map((opt) => {
+          const active = paymentMethod === opt.key;
+          return (
+            <Pressable
+              key={opt.key}
+              style={[styles.payChip, active && styles.payChipActive]}
+              onPress={() => setPaymentMethod(opt.key)}
+            >
+              <Ionicons
+                name={opt.icon}
+                size={14}
+                color={active ? BRAND_GREEN : '#6B7280'}
+              />
+              <Text
+                style={[styles.payChipText, active && styles.payChipTextActive]}
+                numberOfLines={1}
               >
-                <Ionicons
-                  name={opt.icon}
-                  size={14}
-                  color={active ? BRAND_GREEN : '#6B7280'}
-                />
-                <Text
-                  style={[styles.payChipText, active && styles.payChipTextActive]}
-                  numberOfLines={1}
-                >
-                  {opt.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      )}
+                {opt.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
 
       {hasInsufficientWallet && (
         <Pressable
@@ -612,18 +610,12 @@ export default function RiderHomeScreen() {
       <Pressable
         style={({ pressed }) => [
           styles.bookBtn,
-          (!pickup || !dropoff || !fareEstimate || booking || hasInsufficientWallet) &&
+          (!pickup || !fareEstimate || booking || hasInsufficientWallet) &&
             styles.bookBtnDisabled,
           pressed && styles.bookBtnPressed,
         ]}
-        disabled={!pickup || !dropoff || !fareEstimate || booking || hasInsufficientWallet}
-        onPress={() => {
-          if (!dropoff) {
-            openLocationSearch('dropoff');
-            return;
-          }
-          void handleRequestRide();
-        }}
+        disabled={!pickup || !fareEstimate || booking || hasInsufficientWallet}
+        onPress={() => void handleRequestRide()}
       >
         {booking ? (
           <ActivityIndicator color={COLORS.white} />
@@ -632,14 +624,14 @@ export default function RiderHomeScreen() {
             <Text style={styles.bookBtnText}>
               {fareEstimate
                 ? `Request ${RIDE_MODE_META[rideMode].shortLabel} • ${formatCurrency(activeTotalFare)}`
-                : 'Select Destination to Ride'}
+                : 'Calculating Fare...'}
             </Text>
             <Ionicons name="arrow-forward" size={18} color={COLORS.white} />
           </View>
         )}
       </Pressable>
     </View>
-  );
+  ) : undefined;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -723,17 +715,19 @@ export default function RiderHomeScreen() {
         >
           {/* Sheet Header */}
           <View style={styles.sheetHeader}>
-            <View>
+            <View style={styles.sheetTitleRow}>
               <Text style={styles.sheetTitle}>Where to?</Text>
-              <Text style={styles.sheetSubtitle}>
-                {dropoff && routeEstimate
-                  ? `${routeEstimate.distanceKm.toFixed(1)} km • ~${routeEstimate.durationMin} min${
-                      isFallbackRoute ? ' (Estimated)' : ''
-                    }`
-                  : isCustomPickup
-                    ? 'Custom pickup selected'
-                    : 'Using your live GPS location'}
-              </Text>
+              {!isCustomPickup && location.hasLiveFix ? (
+                <View style={styles.liveIconBadge} accessibilityLabel="Live GPS active">
+                  <Ionicons name="radio" size={13} color={BRAND_GREEN} />
+                </View>
+              ) : null}
+              {dropoff && routeEstimate ? (
+                <Text style={styles.sheetMetaInline}>
+                  • {routeEstimate.distanceKm.toFixed(1)} km (~{routeEstimate.durationMin} min
+                  {isFallbackRoute ? ' est.' : ''})
+                </Text>
+              ) : null}
             </View>
             <Pressable
               style={styles.gpsChip}
@@ -764,8 +758,14 @@ export default function RiderHomeScreen() {
               <View style={styles.pickupDotOuter}>
                 <View style={styles.pickupDotInner} />
               </View>
-              <View style={styles.timelineLine} />
-              <View style={styles.dropoffSquare} />
+              <View style={styles.timelineConnector}>
+                <View style={styles.timelineDash} />
+                <View style={styles.timelineDash} />
+                <View style={styles.timelineDash} />
+              </View>
+              <View style={styles.dropoffDotOuter}>
+                <View style={styles.dropoffSquare} />
+              </View>
             </View>
 
             <View style={styles.inputsCol}>
@@ -775,7 +775,7 @@ export default function RiderHomeScreen() {
               >
                 <View style={styles.routeTextWrap}>
                   <Text style={styles.routeLabel}>
-                    {isCustomPickup ? 'PICKUP' : 'PICKUP • CURRENT LOCATION'}
+                    {isCustomPickup ? 'PICKUP' : 'PICKUP • LIVE GPS'}
                   </Text>
                   <Text style={styles.routeValue} numberOfLines={1}>
                     {pickupDisplayText}
@@ -784,7 +784,9 @@ export default function RiderHomeScreen() {
                 {locatingPickup ? (
                   <ActivityIndicator size="small" color={BRAND_GREEN} />
                 ) : (
-                  <Ionicons name="create-outline" size={17} color={COLORS.textMuted} />
+                  <View style={styles.rowIconBadge}>
+                    <Ionicons name="create-outline" size={15} color="#64748B" />
+                  </View>
                 )}
               </Pressable>
 
@@ -800,7 +802,7 @@ export default function RiderHomeScreen() {
                     style={[styles.routeValue, !dropoff && styles.routePlaceholder]}
                     numberOfLines={1}
                   >
-                    {dropoff ? dropoff.address : 'Enter destination or pin on map'}
+                    {dropoff ? dropoff.address : 'Where are you going?'}
                   </Text>
                 </View>
                 {dropoff ? (
@@ -809,10 +811,12 @@ export default function RiderHomeScreen() {
                     hitSlop={10}
                     accessibilityLabel="Clear destination"
                   >
-                    <Ionicons name="close-circle" size={18} color={COLORS.textMuted} />
+                    <Ionicons name="close-circle" size={19} color="#94A3B8" />
                   </Pressable>
                 ) : (
-                  <Ionicons name="search" size={18} color={BRAND_GREEN} />
+                  <View style={styles.searchIconBadge}>
+                    <Ionicons name="search" size={15} color={BRAND_GREEN} />
+                  </View>
                 )}
               </Pressable>
             </View>
@@ -838,7 +842,11 @@ export default function RiderHomeScreen() {
               return (
                 <Pressable
                   key={mode}
-                  style={[styles.modeCard, active && styles.modeCardActive]}
+                  style={({ pressed }) => [
+                    styles.modeCard,
+                    active && styles.modeCardActive,
+                    pressed && styles.modeCardPressed,
+                  ]}
                   onPress={() => setRideMode(mode)}
                 >
                   <View style={styles.modeCardTop}>
@@ -850,24 +858,27 @@ export default function RiderHomeScreen() {
                     >
                       <Ionicons
                         name={meta.icon}
-                        size={15}
+                        size={16}
                         color={active ? COLORS.white : BRAND_GREEN}
                       />
                     </View>
+                    {active && <View style={styles.modeActiveDot} />}
+                  </View>
+                  <View style={styles.modeTextBlock}>
                     <Text style={[styles.modeCardTitle, active && styles.modeCardTitleActive]}>
                       {meta.shortLabel}
                     </Text>
+                    <Text
+                      style={[
+                        styles.modeCardPrice,
+                        active && styles.modeCardPriceActive,
+                        livePrice === undefined && styles.modeCardSub,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {livePrice !== undefined ? formatCurrency(livePrice) : meta.subtitle}
+                    </Text>
                   </View>
-                  <Text
-                    style={[
-                      styles.modeCardPrice,
-                      active && styles.modeCardPriceActive,
-                      livePrice === undefined && styles.modeCardSub,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {livePrice !== undefined ? formatCurrency(livePrice) : meta.subtitle}
-                  </Text>
                 </Pressable>
               );
             })}
@@ -1234,8 +1245,26 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  sheetTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 1,
+  },
   sheetTitle: { fontSize: 21, fontWeight: '800', color: '#111827', letterSpacing: -0.4 },
-  sheetSubtitle: { fontSize: 12, color: '#6B7280', marginTop: 1 },
+  liveIconBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#E7F5EE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetMetaInline: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748B',
+  },
   gpsChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1264,31 +1293,55 @@ const styles = StyleSheet.create({
   routeCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F8FAFC',
+    backgroundColor: '#FFFFFF',
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
-    paddingVertical: 4,
-    paddingRight: 10,
+    borderColor: '#E2E8F0',
+    paddingVertical: 6,
+    paddingRight: 12,
     paddingLeft: 14,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
   },
   timelineCol: {
-    width: 22,
+    width: 20,
     alignItems: 'center',
-    paddingVertical: 16,
-    marginRight: 10,
+    justifyContent: 'center',
+    marginRight: 12,
   },
   pickupDotOuter: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     backgroundColor: '#D1FAE5',
     alignItems: 'center',
     justifyContent: 'center',
   },
   pickupDotInner: { width: 8, height: 8, borderRadius: 4, backgroundColor: BRAND_GREEN },
-  timelineLine: { flex: 1, width: 2, backgroundColor: '#CBD5E1', marginVertical: 4 },
-  dropoffSquare: { width: 10, height: 10, borderRadius: 3, backgroundColor: COLORS.danger },
+  timelineConnector: {
+    height: 28,
+    justifyContent: 'space-evenly',
+    alignItems: 'center',
+    paddingVertical: 2,
+  },
+  timelineDash: {
+    width: 2.5,
+    height: 5,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+  },
+  dropoffDotOuter: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dropoffSquare: { width: 8, height: 8, borderRadius: 2, backgroundColor: COLORS.danger },
   inputsCol: { flex: 1 },
   routeRow: {
     flexDirection: 'row',
@@ -1299,15 +1352,31 @@ const styles = StyleSheet.create({
   },
   routeRowPressed: { opacity: 0.7 },
   routeTextWrap: { flex: 1 },
-  routeLabel: { fontSize: 10, fontWeight: '800', color: '#6B7280', letterSpacing: 0.7 },
-  routeValue: { fontSize: 14, fontWeight: '700', color: '#111827', marginTop: 2 },
-  routePlaceholder: { color: '#9CA3AF', fontWeight: '500' },
-  routeDivider: { height: 1, backgroundColor: '#E5E7EB' },
+  routeLabel: { fontSize: 10, fontWeight: '800', color: '#64748B', letterSpacing: 0.8 },
+  routeValue: { fontSize: 14, fontWeight: '700', color: '#0F172A', marginTop: 2 },
+  routePlaceholder: { color: '#94A3B8', fontWeight: '600' },
+  routeDivider: { height: 1, backgroundColor: '#F1F5F9' },
+  rowIconBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchIconBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#E7F5EE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   swapBtn: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: COLORS.white,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
     alignItems: 'center',
@@ -1319,29 +1388,48 @@ const styles = StyleSheet.create({
   modeSwitchRow: { flexDirection: 'row', gap: 8 },
   modeCard: {
     flex: 1,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
     borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    padding: 9,
-    gap: 4,
+    borderColor: '#E2E8F0',
+    padding: 11,
+    gap: 8,
   },
-  modeCardActive: { backgroundColor: '#ECFDF5', borderColor: BRAND_GREEN },
-  modeCardTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  modeCardActive: {
+    backgroundColor: '#F0FDF4',
+    borderColor: BRAND_GREEN,
+  },
+  modeCardPressed: {
+    opacity: 0.85,
+  },
+  modeCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
   modeIconWrap: {
-    width: 26,
-    height: 26,
-    borderRadius: 9,
+    width: 32,
+    height: 32,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modeIconWrapActive: { backgroundColor: BRAND_GREEN },
   modeIconWrapIdle: { backgroundColor: '#E7F5EE' },
-  modeCardTitle: { fontSize: 13, fontWeight: '800', color: '#111827' },
-  modeCardTitleActive: { color: BRAND_GREEN },
-  modeCardPrice: { fontSize: 12, fontWeight: '800', color: '#111827' },
-  modeCardPriceActive: { color: '#065F46' },
-  modeCardSub: { fontSize: 11, fontWeight: '500', color: '#6B7280' },
+  modeActiveDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: BRAND_GREEN,
+  },
+  modeTextBlock: {
+    gap: 1,
+  },
+  modeCardTitle: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
+  modeCardTitleActive: { color: '#065F46' },
+  modeCardPrice: { fontSize: 12, fontWeight: '800', color: '#0F172A' },
+  modeCardPriceActive: { color: BRAND_GREEN },
+  modeCardSub: { fontSize: 11, fontWeight: '500', color: '#64748B' },
 
   // Saved Place Shortcuts (Idle state)
   shortcutsRow: { flexDirection: 'row', gap: 8 },
@@ -1579,7 +1667,12 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 4,
   },
-  bookBtnDisabled: { opacity: 0.5, shadowOpacity: 0 },
+  bookBtnIdle: {
+    backgroundColor: COLORS.navy,
+    shadowColor: COLORS.navy,
+    shadowOpacity: 0.16,
+  },
+  bookBtnDisabled: { opacity: 0.45, shadowOpacity: 0 },
   bookBtnPressed: { opacity: 0.9 },
   bookBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   bookBtnText: { color: COLORS.white, fontWeight: '800', fontSize: 15 },

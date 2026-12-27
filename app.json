@@ -9,12 +9,14 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
+      "bundleIdentifier": "com.stelamsystems.njaride",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "TrikeGo uses your location to show nearby tricycles, set your pickup point, and track your ride.",
         "NSLocationAlwaysAndWhenInUseUsageDescription": "TrikeGo uses your location while you are online as a driver to broadcast your live tricycle position to nearby riders."
       }
     },
     "android": {
+      "package": "com.stelamsystems.njaride",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
