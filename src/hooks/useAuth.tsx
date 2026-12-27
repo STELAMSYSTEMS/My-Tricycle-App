@@ -33,10 +33,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loadUserProfiles = useCallback(async (uid: string) => {
     try {
-      const prof = await getProfile(uid);
+      // On new sign-up, onAuthStateChanged can fire before setDoc(profiles/{uid}) finishes.
+      // Retry briefly so the user never gets stuck on "Loading your profile...".
+      let prof = await getProfile(uid);
+      for (let attempt = 0; !prof && attempt < 4; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        prof = await getProfile(uid);
+      }
       setProfile(prof);
       if (prof?.role === 'driver') {
-        const dp = await getDriverProfile(uid);
+        let dp = await getDriverProfile(uid);
+        for (let attempt = 0; !dp && attempt < 3; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          dp = await getDriverProfile(uid);
+        }
         setDriverProfile(dp);
       } else {
         setDriverProfile(null);

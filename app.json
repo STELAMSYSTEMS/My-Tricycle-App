@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "TrikeGo",
+    "name": "9JA Ride",
     "slug": "trikego",
     "scheme": "trikego",
     "version": "1.0.0",
@@ -24,8 +24,6 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "permissions": [
-        "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_FINE_LOCATION"
       ],

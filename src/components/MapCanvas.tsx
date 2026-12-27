@@ -1,7 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import MapView, { Marker, Polyline, PROVIDER_GOOGLE, type Region } from 'react-native-maps';
-import { APP_CONFIG } from '../lib/config';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+import MapView, { Marker, Polyline, type Region } from 'react-native-maps';
 import { COLORS } from '../lib/theme';
 import type { NearbyDriverRow } from '../types/database';
 import type { Coordinates } from '../types/ride';
@@ -85,11 +84,10 @@ export function MapCanvas({
     <View style={[styles.container, style]}>
       <MapView
         ref={mapRef}
-        provider={APP_CONFIG.googleMapsApiKey ? PROVIDER_GOOGLE : undefined}
         style={StyleSheet.absoluteFill}
         initialRegion={initialRegion}
         showsUserLocation
-        showsMyLocationButton
+        showsMyLocationButton={Platform.OS === 'ios'}
         onPress={(e) => {
           if (pickMode && onCenterChange) {
             const { latitude, longitude } = e.nativeEvent.coordinate;
