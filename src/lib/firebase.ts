@@ -1,12 +1,6 @@
 import { Platform } from 'react-native';
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
-import {
-  getAuth,
-  initializeAuth,
-  // @ts-expect-error getReactNativePersistence is exported by firebase/auth in RN bundler builds
-  getReactNativePersistence,
-  type Auth,
-} from 'firebase/auth';
+import * as FirebaseAuth from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { APP_CONFIG } from './config';
@@ -20,23 +14,33 @@ const firebaseConfig = {
   appId: APP_CONFIG.firebase.appId || '1:000000000000:web:demo',
 };
 
-let app: FirebaseApp;
-let auth: Auth;
+const app: FirebaseApp = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-if (getApps().length === 0) {
-  app = initializeApp(firebaseConfig);
+function createSafeAuth(firebaseApp: FirebaseApp): FirebaseAuth.Auth {
   if (Platform.OS === 'web') {
-    auth = getAuth(app);
-  } else {
-    auth = initializeAuth(app, {
-      persistence: getReactNativePersistence(AsyncStorage),
-    });
+    return FirebaseAuth.getAuth(firebaseApp);
   }
-} else {
-  app = getApp();
-  auth = getAuth(app);
+
+  try {
+    const getRNPersistence = (
+      FirebaseAuth as unknown as {
+        getReactNativePersistence?: (storage: typeof AsyncStorage) => FirebaseAuth.Persistence;
+      }
+    ).getReactNativePersistence;
+
+    if (typeof getRNPersistence === 'function') {
+      return FirebaseAuth.initializeAuth(firebaseApp, {
+        persistence: getRNPersistence(AsyncStorage),
+      });
+    }
+  } catch {
+    // Already initialized or RN persistence unavailable — fall back to getAuth below
+  }
+
+  return FirebaseAuth.getAuth(firebaseApp);
 }
 
+const auth: FirebaseAuth.Auth = createSafeAuth(app);
 const db: Firestore = getFirestore(app);
 
 export { app, auth, db };
