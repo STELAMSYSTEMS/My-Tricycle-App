@@ -8,7 +8,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import type { DriverProfile, FareRule, Profile } from '../types/database';
+import type { DriverProfile, FareRule, PayoutRequest, Profile } from '../types/database';
+import type { SosAlertRecord } from './safetyService';
 
 export interface AdminDriverItem extends DriverProfile {
   profile: Pick<Profile, 'id' | 'full_name' | 'phone' | 'rating_avg' | 'rating_count'> | null;
@@ -108,4 +109,35 @@ export async function upsertFareRule(
 
   await setDoc(doc(db, 'fare_rules', targetId), saved, { merge: true });
   return saved;
+}
+
+export async function listSosAlertsForAdmin(): Promise<SosAlertRecord[]> {
+  const snap = await getDocs(collection(db, 'sos_alerts'));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<SosAlertRecord, 'id'>) }))
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'open' ? -1 : 1;
+      return (b.created_at ?? '').localeCompare(a.created_at ?? '');
+    });
+}
+
+export async function resolveSosAlert(alertId: string): Promise<void> {
+  await updateDoc(doc(db, 'sos_alerts', alertId), { status: 'resolved' });
+}
+
+export async function listPayoutRequestsForAdmin(): Promise<PayoutRequest[]> {
+  const snap = await getDocs(collection(db, 'payout_requests'));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<PayoutRequest, 'id'>) }))
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+      return (b.created_at ?? '').localeCompare(a.created_at ?? '');
+    });
+}
+
+export async function updatePayoutStatus(
+  payoutId: string,
+  status: 'paid' | 'rejected'
+): Promise<void> {
+  await updateDoc(doc(db, 'payout_requests', payoutId), { status });
 }

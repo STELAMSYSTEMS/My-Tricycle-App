@@ -1,16 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
   Modal,
   Platform,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { formatDistance, haversineKm } from '../lib/geo';
 import { COLORS, RADII, SPACING } from '../lib/theme';
@@ -49,6 +50,7 @@ interface LocationSearchModalProps {
   onSelect: (place: PlaceSelection) => void;
   onUseCurrentLocation?: () => void;
   onPickOnMap: () => void;
+  onOpenMenu?: () => void;
   onClose: () => void;
 }
 
@@ -61,8 +63,10 @@ export function LocationSearchModal({
   onSelect,
   onUseCurrentLocation,
   onPickOnMap,
+  onOpenMenu,
   onClose,
 }: LocationSearchModalProps) {
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
   const [scope, setScope] = useState<'city' | 'state' | 'country'>('city');
@@ -80,7 +84,14 @@ export function LocationSearchModal({
       return;
     }
     setRecentPlaces(recentPlacesCache);
-  }, [visible]);
+
+    // Delay focus slightly on native so Tabs/Modal transition completes first
+    const focusTimer = setTimeout(() => {
+      inputRef.current?.focus();
+    }, Platform.OS === 'web' ? 50 : 250);
+
+    return () => clearTimeout(focusTimer);
+  }, [visible, title]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -161,16 +172,32 @@ export function LocationSearchModal({
                 </Text>
               ) : null}
             </View>
-            <View style={styles.headerSpacer} />
+            {onOpenMenu ? (
+              <Pressable
+                onPress={onOpenMenu}
+                style={({ pressed }) => [styles.iconCircleBtn, pressed && styles.pressed]}
+                hitSlop={8}
+                accessibilityLabel="Open navigation menu"
+              >
+                <Ionicons name="menu" size={20} color="#111827" />
+              </Pressable>
+            ) : (
+              <View style={styles.headerSpacer} />
+            )}
           </View>
 
-          <View style={[styles.inputWrap, focused && styles.inputWrapFocused]}>
+          <Pressable
+            style={[styles.inputWrap, focused && styles.inputWrapFocused]}
+            onPress={() => inputRef.current?.focus()}
+            accessible={false}
+          >
             <Ionicons
               name="search"
               size={18}
               color={focused ? BRAND_GREEN : '#9CA3AF'}
             />
             <TextInput
+              ref={inputRef}
               value={query}
               onChangeText={setQuery}
               onFocus={() => setFocused(true)}
@@ -178,8 +205,14 @@ export function LocationSearchModal({
               placeholder="Search street, junction, or landmark..."
               placeholderTextColor="#9CA3AF"
               style={styles.input}
-              autoFocus
+              editable
+              autoCorrect={false}
+              spellCheck={false}
+              autoCapitalize="words"
               returnKeyType="search"
+              onSubmitEditing={() => Keyboard.dismiss()}
+              clearButtonMode="never"
+              underlineColorAndroid="transparent"
             />
             {searching ? (
               <ActivityIndicator size="small" color={BRAND_GREEN} />
@@ -188,7 +221,7 @@ export function LocationSearchModal({
                 <Ionicons name="close-circle" size={18} color="#9CA3AF" />
               </Pressable>
             ) : null}
-          </View>
+          </Pressable>
 
           {/* Area Scope Filter Pills */}
           {(areaContext?.city || areaContext?.state || areaContext?.country) && (
@@ -439,25 +472,26 @@ const styles = StyleSheet.create({
     backgroundColor: '#F3F4F6',
     borderRadius: 14,
     borderWidth: 1.5,
-    borderColor: 'transparent',
+    borderColor: '#E5E7EB',
     paddingHorizontal: 14,
-    height: 50,
+    height: 52,
+    zIndex: 2,
   },
   inputWrapFocused: {
     backgroundColor: '#FFFFFF',
     borderColor: BRAND_GREEN,
-    shadowColor: BRAND_GREEN,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 6,
-    elevation: 2,
   },
   input: {
     flex: 1,
+    minWidth: 0,
+    height: '100%',
+    paddingVertical: 0,
     fontSize: 15,
     fontWeight: '500',
     color: '#111827',
-    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {}),
+    ...(Platform.OS === 'web'
+      ? ({ outlineStyle: 'none' } as object)
+      : { textAlignVertical: 'center' }),
   },
   scopeRow: {
     flexDirection: 'row',

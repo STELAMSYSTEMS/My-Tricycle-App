@@ -1,9 +1,18 @@
 import React from 'react';
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '../../src/hooks/useAuth';
+import { LoadingView } from '../../src/components/StateViews';
 import { COLORS } from '../../src/lib/theme';
 
 export default function DriverLayout() {
+  const { loading, user, profile } = useAuth();
+
+  if (loading) return <LoadingView message="Loading..." />;
+  if (!user) return <Redirect href="/(auth)/sign-in" />;
+  if (profile && profile.role === 'rider') return <Redirect href="/(rider)" />;
+  if (profile && profile.role === 'admin') return <Redirect href="/(admin)" />;
+
   return (
     <Tabs
       screenOptions={{

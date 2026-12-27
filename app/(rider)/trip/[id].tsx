@@ -4,11 +4,11 @@ import {
   Alert,
   Linking,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../../src/hooks/useAuth';
 import { useActiveRide } from '../../../src/hooks/useActiveRide';
 import { MapCanvas } from '../../../src/components/MapCanvas';
@@ -17,6 +17,7 @@ import { RideStatusStepper } from '../../../src/components/RideStatusStepper';
 import { RideChatModal } from '../../../src/components/RideChatModal';
 import { RatingModal } from '../../../src/components/RatingModal';
 import { TripSafetyBar } from '../../../src/components/TripSafetyBar';
+import { DrawerMenuButton } from '../../../src/components/RiderDrawerContext';
 import { EmptyState, ErrorBanner, LoadingView } from '../../../src/components/StateViews';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -173,9 +174,12 @@ export default function RiderTripScreen() {
             { latitude: ride.dropoff_lat, longitude: ride.dropoff_lng },
           ]}
         />
-        <Pressable style={styles.backBtn} onPress={() => router.replace('/(rider)')}>
-          <Text style={styles.backText}>← Map</Text>
-        </Pressable>
+        <View style={styles.topActions}>
+          <DrawerMenuButton variant="floating" />
+          <Pressable style={styles.backBtn} onPress={() => router.replace('/(rider)')}>
+            <Text style={styles.backText}>← Map</Text>
+          </Pressable>
+        </View>
       </View>
 
       <DraggableBottomSheet initialRatio={0.48} minRatio={0.22} maxRatio={0.88}>
@@ -364,27 +368,23 @@ export default function RiderTripScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
   mapWrap: { flex: 1, minHeight: 240 },
-  backBtn: {
+  topActions: {
     position: 'absolute',
     top: SPACING.md,
     left: SPACING.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  backBtn: {
     backgroundColor: COLORS.white,
     paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs,
+    paddingVertical: SPACING.sm,
     borderRadius: RADII.full,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
   backText: { fontWeight: '700', color: COLORS.text },
-  panel: {
-    maxHeight: '55%',
-    backgroundColor: COLORS.white,
-    borderTopLeftRadius: RADII.xl,
-    borderTopRightRadius: RADII.xl,
-    borderTopWidth: 1,
-    borderColor: COLORS.border,
-  },
-  panelContent: { padding: SPACING.lg, gap: SPACING.md },
   driverCard: {
     backgroundColor: COLORS.primaryLight,
     borderRadius: RADII.md,

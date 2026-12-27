@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'expo-router';
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Switch,
@@ -11,22 +11,33 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/hooks/useAuth';
 import {
   listDriversForAdmin,
   listFareRules,
+  listPayoutRequestsForAdmin,
+  listSosAlertsForAdmin,
+  resolveSosAlert,
   setDriverVerified,
+  updatePayoutStatus,
   upsertFareRule,
   type AdminDriverItem,
 } from '../../src/services/adminService';
+import type { SosAlertRecord } from '../../src/services/safetyService';
 import { ErrorBanner, LoadingView } from '../../src/components/StateViews';
+import { formatCurrency } from '../../src/lib/geo';
+import { buildMapsPinUrl } from '../../src/lib/safety';
 import { COLORS, RADII, SPACING } from '../../src/lib/theme';
-import type { FareRule } from '../../src/types/database';
+import type { FareRule, PayoutRequest } from '../../src/types/database';
 
 export default function AdminDashboardScreen() {
   const router = useRouter();
   const { signOut } = useAuth();
   const [drivers, setDrivers] = useState<AdminDriverItem[]>([]);
+  const [sosAlerts, setSosAlerts] = useState<SosAlertRecord[]>([]);
+  const [payouts, setPayouts] = useState<PayoutRequest[]>([]);
   const [activeRule, setActiveRule] = useState<FareRule | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingFare, setSavingFare] = useState(false);
@@ -47,11 +58,15 @@ export default function AdminDashboardScreen() {
     setLoading(true);
     setError(null);
     try {
-      const [driverList, rules] = await Promise.all([
+      const [driverList, rules, alerts, payoutList] = await Promise.all([
         listDriversForAdmin(),
         listFareRules(),
+        listSosAlertsForAdmin().catch(() => []),
+        listPayoutRequestsForAdmin().catch(() => []),
       ]);
       setDrivers(driverList);
+      setSosAlerts(alerts);
+      setPayouts(payoutList);
       const current = rules.find((r) => r.is_active) ?? rules[0] ?? null;
       setActiveRule(current);
       if (current) {
@@ -86,6 +101,28 @@ export default function AdminDashboardScreen() {
     }
   };
 
+  const handleResolveSos = async (alertId: string) => {
+    try {
+      await resolveSosAlert(alertId);
+      setSosAlerts((prev) =>
+        prev.map((a) => (a.id === alertId ? { ...a, status: 'resolved' } : a))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to resolve SOS alert');
+    }
+  };
+
+  const handlePayoutAction = async (payoutId: string, status: 'paid' | 'rejected') => {
+    try {
+      await updatePayoutStatus(payoutId, status);
+      setPayouts((prev) =>
+        prev.map((p) => (p.id === payoutId ? { ...p, status } : p))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update payout status');
+    }
+  };
+
   const handleSaveFare = async () => {
     setSavingFare(true);
     setError(null);
@@ -93,7 +130,7 @@ export default function AdminDashboardScreen() {
     try {
       const updated = await upsertFareRule({
         id: activeRule?.id,
-        name: name.trim() || 'Standard Local Tricycle Tariff',
+        name: name.trim() || 'Standard Local Keke Tariff',
         base_fare: Number(baseFare) || 0,
         per_km_rate: Number(perKm) || 0,
         per_min_rate: Number(perMin) || 0,
@@ -114,12 +151,21 @@ export default function AdminDashboardScreen() {
 
   if (loading) return <LoadingView message="Loading operator console..." />;
 
+  const openSosCount = sosAlerts.filter((a) => a.status === 'open').length;
+  const pendingPayoutCount = payouts.filter((p) => p.status === 'pending').length;
+
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.headerRow}>
-          <Text style={styles.title}>Operator Console</Text>
+          <View>
+            <Text style={styles.title}>Operator Console</Text>
+            <Text style={styles.subtitle}>
+              {openSosCount} open SOS • {pendingPayoutCount} pending payouts
+            </Text>
+          </View>
           <Pressable
+            style={styles.signOutBtn}
             onPress={async () => {
               await signOut();
               router.replace('/(auth)/sign-in');
@@ -132,6 +178,101 @@ export default function AdminDashboardScreen() {
         {error && <ErrorBanner message={error} onRetry={() => void load()} />}
         {savedMsg && <Text style={styles.saved}>{savedMsg}</Text>}
 
+        {/* Emergency SOS Queue */}
+        <View style={[styles.section, openSosCount > 0 && styles.sosSectionAlert]}>
+          <View style={styles.sectionHeaderRow}>
+            <Ionicons name="warning" size={18} color={COLORS.danger} />
+            <Text style={styles.sectionTitle}>
+              Emergency SOS Alerts ({openSosCount} open)
+            </Text>
+          </View>
+          {sosAlerts.length === 0 ? (
+            <Text style={styles.empty}>No emergency alerts recorded.</Text>
+          ) : (
+            sosAlerts.slice(0, 10).map((alert) => (
+              <View key={alert.id} style={styles.queueRow}>
+                <View style={styles.driverInfo}>
+                  <Text style={styles.driverName}>
+                    {alert.status === 'open' ? '🚨 OPEN' : '✓ Resolved'} • {alert.role.toUpperCase()}
+                  </Text>
+                  <Text style={styles.driverMeta}>
+                    Trip: {alert.ride_id} • Plate: {alert.tricycle_plate || 'N/A'}
+                  </Text>
+                  <Text style={styles.driverMeta}>
+                    {new Date(alert.created_at).toLocaleString()}
+                  </Text>
+                </View>
+                <View style={styles.queueActions}>
+                  <Pressable
+                    style={styles.smallBtn}
+                    onPress={() =>
+                      void Linking.openURL(
+                        buildMapsPinUrl({ latitude: alert.lat, longitude: alert.lng })
+                      )
+                    }
+                  >
+                    <Text style={styles.smallBtnText}>Map</Text>
+                  </Pressable>
+                  {alert.status === 'open' && (
+                    <Pressable
+                      style={[styles.smallBtn, styles.resolveBtn]}
+                      onPress={() => void handleResolveSos(alert.id)}
+                    >
+                      <Text style={styles.resolveBtnText}>Resolve</Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            ))
+          )}
+        </View>
+
+        {/* Driver Payout Requests Queue */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeaderRow}>
+            <Ionicons name="wallet-outline" size={18} color={COLORS.primary} />
+            <Text style={styles.sectionTitle}>
+              Payout Requests ({pendingPayoutCount} pending)
+            </Text>
+          </View>
+          {payouts.length === 0 ? (
+            <Text style={styles.empty}>No driver payout requests yet.</Text>
+          ) : (
+            payouts.slice(0, 10).map((p) => (
+              <View key={p.id} style={styles.queueRow}>
+                <View style={styles.driverInfo}>
+                  <Text style={styles.driverName}>
+                    {formatCurrency(p.amount)} • {p.bank_name}
+                  </Text>
+                  <Text style={styles.driverMeta}>
+                    {p.account_name} — {p.account_number}
+                  </Text>
+                  <Text style={styles.driverMeta}>
+                    Status: {p.status.toUpperCase()} • {new Date(p.created_at).toLocaleDateString()}
+                  </Text>
+                </View>
+                {p.status === 'pending' && (
+                  <View style={styles.queueActions}>
+                    <Pressable
+                      style={[styles.smallBtn, styles.resolveBtn]}
+                      onPress={() => void handlePayoutAction(p.id, 'paid')}
+                    >
+                      <Text style={styles.resolveBtnText}>Mark Paid</Text>
+                    </Pressable>
+                    <Pressable
+                      style={[styles.smallBtn, styles.rejectBtn]}
+                      onPress={() => void handlePayoutAction(p.id, 'rejected')}
+                    >
+                      <Text style={styles.rejectBtnText}>Reject</Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+            ))
+          )}
+        </View>
+
+        {/* Active Fare Configuration */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Active Fare Configuration</Text>
 
@@ -140,7 +281,7 @@ export default function AdminDashboardScreen() {
 
           <View style={styles.grid}>
             <View style={styles.gridItem}>
-              <Text style={styles.label}>Base Fare</Text>
+              <Text style={styles.label}>Base Fare (₦)</Text>
               <TextInput
                 value={baseFare}
                 onChangeText={setBaseFare}
@@ -149,7 +290,7 @@ export default function AdminDashboardScreen() {
               />
             </View>
             <View style={styles.gridItem}>
-              <Text style={styles.label}>Minimum Fare</Text>
+              <Text style={styles.label}>Minimum Fare (₦)</Text>
               <TextInput
                 value={minFare}
                 onChangeText={setMinFare}
@@ -158,7 +299,7 @@ export default function AdminDashboardScreen() {
               />
             </View>
             <View style={styles.gridItem}>
-              <Text style={styles.label}>Per km Rate</Text>
+              <Text style={styles.label}>Per km Rate (₦)</Text>
               <TextInput
                 value={perKm}
                 onChangeText={setPerKm}
@@ -167,7 +308,7 @@ export default function AdminDashboardScreen() {
               />
             </View>
             <View style={styles.gridItem}>
-              <Text style={styles.label}>Per min Rate</Text>
+              <Text style={styles.label}>Per min Rate (₦)</Text>
               <TextInput
                 value={perMin}
                 onChangeText={setPerMin}
@@ -195,7 +336,7 @@ export default function AdminDashboardScreen() {
             </View>
           </View>
 
-          <Text style={styles.label}>Extra Passenger Fee</Text>
+          <Text style={styles.label}>Extra Passenger Fee (₦)</Text>
           <TextInput
             value={extraPax}
             onChangeText={setExtraPax}
@@ -216,6 +357,7 @@ export default function AdminDashboardScreen() {
           </Pressable>
         </View>
 
+        {/* Driver Verification */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Driver Verification ({drivers.length})</Text>
           {drivers.length === 0 ? (
@@ -250,7 +392,14 @@ const styles = StyleSheet.create({
   content: { padding: SPACING.lg, gap: SPACING.lg },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   title: { fontSize: 24, fontWeight: '800', color: COLORS.text },
-  signOut: { color: COLORS.danger, fontWeight: '700' },
+  subtitle: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  signOutBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.dangerLight,
+  },
+  signOut: { color: COLORS.danger, fontWeight: '700', fontSize: 13 },
   saved: { color: COLORS.success, fontWeight: '700' },
   section: {
     backgroundColor: COLORS.white,
@@ -260,7 +409,37 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     gap: SPACING.sm,
   },
-  sectionTitle: { fontSize: 16, fontWeight: '800', color: COLORS.text, marginBottom: 4 },
+  sosSectionAlert: {
+    borderColor: COLORS.danger,
+    backgroundColor: '#FFFBFB',
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sectionTitle: { fontSize: 16, fontWeight: '800', color: COLORS.text },
+  queueRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: SPACING.sm,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    gap: SPACING.sm,
+  },
+  queueActions: { flexDirection: 'row', gap: 6 },
+  smallBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  smallBtnText: { fontSize: 12, fontWeight: '700', color: COLORS.text },
+  resolveBtn: { backgroundColor: COLORS.primary },
+  resolveBtnText: { fontSize: 12, fontWeight: '700', color: COLORS.white },
+  rejectBtn: { backgroundColor: COLORS.dangerLight },
+  rejectBtnText: { fontSize: 12, fontWeight: '700', color: COLORS.danger },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm },
   gridItem: { width: '48%' },
   label: { fontSize: 12, fontWeight: '700', color: COLORS.textSecondary },
@@ -291,7 +470,7 @@ const styles = StyleSheet.create({
     borderTopColor: COLORS.border,
   },
   driverInfo: { flex: 1, gap: 2, paddingRight: SPACING.sm },
-  driverName: { fontSize: 15, fontWeight: '700', color: COLORS.text },
+  driverName: { fontSize: 14, fontWeight: '700', color: COLORS.text },
   driverMeta: { fontSize: 12, color: COLORS.textSecondary },
   empty: { fontSize: 13, color: COLORS.textMuted },
 });

@@ -1,8 +1,9 @@
 export const COLORS = {
-  primary: '#0F766E',      // Deep emerald teal
-  primaryLight: '#CCFBF1',
-  primaryDark: '#115E59',
-  accent: '#F59E0B',       // Tricycle amber/gold
+  primary: '#0E8A54',      // 9JA Ride emerald green
+  primaryLight: '#E7F5EE',
+  primaryDark: '#065F46',
+  navy: '#0E1726',         // Deep navy accent
+  accent: '#F59E0B',       // Keke amber/gold
   accentLight: '#FEF3C7',
   background: '#F8FAFC',
   surface: '#FFFFFF',

@@ -4,13 +4,13 @@ import {
   ActivityIndicator,
   Linking,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/hooks/useAuth';
 import { updateProfile } from '../../src/services/authService';
@@ -27,6 +27,7 @@ import {
 } from '../../src/services/walletService';
 import { buildWhatsAppUrl, generateReferralCode } from '../../src/lib/safety';
 import { formatCurrency } from '../../src/lib/geo';
+import { DrawerMenuButton } from '../../src/components/RiderDrawerContext';
 import { ErrorBanner } from '../../src/components/StateViews';
 import { COLORS, RADII, SPACING } from '../../src/lib/theme';
 import type { FavoriteDriver, Wallet, WalletTransaction } from '../../src/types/database';
@@ -145,7 +146,10 @@ export default function RiderProfileScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.title}>Rider Profile</Text>
+        <View style={styles.headerRow}>
+          <DrawerMenuButton variant="surface" />
+          <Text style={styles.title}>Rider Profile</Text>
+        </View>
 
         <View style={styles.badgeCard}>
           <Text style={styles.name}>{profile?.full_name || 'Rider'}</Text>
@@ -300,6 +304,7 @@ export default function RiderProfileScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
   content: { padding: SPACING.xl, gap: SPACING.lg },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md },
   title: { fontSize: 24, fontWeight: '800', color: COLORS.text },
   badgeCard: {
     backgroundColor: COLORS.white,

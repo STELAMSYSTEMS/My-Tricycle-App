@@ -4,13 +4,14 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
-  SafeAreaView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../src/hooks/useAuth';
 import { getRideHistory } from '../../src/services/rideService';
+import { DrawerMenuButton } from '../../src/components/RiderDrawerContext';
 import { EmptyState, LoadingView } from '../../src/components/StateViews';
 import { formatCurrency, formatDistance } from '../../src/lib/geo';
 import { COLORS, RADII, SPACING } from '../../src/lib/theme';
@@ -44,6 +45,7 @@ export default function RiderActivityScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
+        <DrawerMenuButton variant="surface" />
         <Text style={styles.title}>Your Rides</Text>
       </View>
 
@@ -96,6 +98,9 @@ export default function RiderActivityScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
   header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
     padding: SPACING.lg,
     backgroundColor: COLORS.white,
     borderBottomWidth: 1,

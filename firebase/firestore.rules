@@ -28,15 +28,24 @@ service cloud.firestore {
         request.auth.uid == userId &&
         request.resource.data.role == resource.data.role
       ) || (
-        // Allow rating transaction to update only rating_avg / rating_count / updated_at
+        // Bounded rating update for post-trip rating transaction.
+        // Move to a Cloud Function trigger before high-scale production launch.
         isSignedIn() &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rating_avg', 'rating_count', 'updated_at'])
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rating_avg', 'rating_count', 'updated_at']) &&
+        request.resource.data.rating_avg >= 0 &&
+        request.resource.data.rating_avg <= 5 &&
+        request.resource.data.rating_count >= resource.data.rating_count
       );
     }
 
     // DRIVER PROFILES
+    // Restrict reads so offline drivers' GPS coordinates are not publicly exposed.
     match /driver_profiles/{userId} {
-      allow read: if isSignedIn();
+      allow read: if isSignedIn() && (
+        request.auth.uid == userId ||
+        isAdmin() ||
+        (resource.data.is_online == true && resource.data.is_verified == true)
+      );
       allow create: if isSignedIn() &&
         request.auth.uid == userId &&
         request.resource.data.is_verified == false;
@@ -65,31 +74,43 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
         request.resource.data.rider_id == request.auth.uid &&
         request.resource.data.driver_id == null &&
-        request.resource.data.status == 'requested';
+        request.resource.data.status == 'requested' &&
+        request.resource.data.estimated_fare >= 100 &&
+        request.resource.data.distance_km >= 0.1 &&
+        request.resource.data.passenger_count >= 1 &&
+        request.resource.data.passenger_count <= 6;
 
       allow update: if isAdmin() || (
         isSignedIn() && (
-          // Rider cancelling before in_progress or responding to a counter-offer
+          // Rider cancelling before in_progress
           (resource.data.rider_id == request.auth.uid &&
             resource.data.status in ['requested', 'accepted', 'arriving'] &&
-            request.resource.data.status == 'cancelled') ||
+            request.resource.data.status == 'cancelled' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelled_at', 'cancel_reason', 'cancelled_by', 'updated_at'])) ||
+          // Rider responding to a driver's counter-offer
           (resource.data.rider_id == request.auth.uid &&
             resource.data.status == 'requested' &&
             request.resource.data.status == 'requested' &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['offered_fare', 'estimated_fare', 'driver_counter_fare', 'updated_at'])) ||
-          // Verified online driver accepting or counter-offering an open requested ride
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['offered_fare', 'estimated_fare', 'driver_counter_fare', 'updated_at']) &&
+            request.resource.data.estimated_fare >= 100) ||
+          // Verified online driver accepting an open requested ride
           (resource.data.status == 'requested' &&
             resource.data.driver_id == null &&
             isVerifiedOnlineDriver() &&
             request.resource.data.driver_id == request.auth.uid &&
-            request.resource.data.status == 'accepted') ||
+            request.resource.data.status == 'accepted' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driver_id', 'status', 'accepted_at', 'updated_at'])) ||
+          // Verified online driver submitting a counter-offer
           (resource.data.status == 'requested' &&
             resource.data.driver_id == null &&
             isVerifiedOnlineDriver() &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driver_counter_fare', 'updated_at'])) ||
-          // Assigned driver advancing or cancelling
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driver_counter_fare', 'updated_at']) &&
+            request.resource.data.driver_counter_fare >= 100) ||
+          // Assigned driver advancing or cancelling (cannot tamper with fare/rider/driver)
           (resource.data.driver_id == request.auth.uid &&
-            resource.data.status in ['accepted', 'arriving', 'in_progress'])
+            resource.data.status in ['accepted', 'arriving', 'in_progress'] &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'arriving_at', 'started_at', 'completed_at', 'cancelled_at', 'cancel_reason', 'cancelled_by', 'final_fare', 'updated_at']) &&
+            (!('final_fare' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.final_fare == resource.data.estimated_fare))
         )
       );
 
@@ -102,6 +123,8 @@ service cloud.firestore {
         );
         allow create: if isSignedIn() &&
           request.resource.data.sender_id == request.auth.uid &&
+          request.resource.data.body.size() > 0 &&
+          request.resource.data.body.size() <= 1000 &&
           (
             get(/databases/$(database)/documents/rides/$(rideId)).data.rider_id == request.auth.uid ||
             get(/databases/$(database)/documents/rides/$(rideId)).data.driver_id == request.auth.uid
@@ -142,13 +165,22 @@ service cloud.firestore {
     }
 
     // WALLETS & REFERRALS
+    // NOTE: Before accepting real Paystack payments, move top-up & referral writes
+    // into Firebase Cloud Functions (Admin SDK) and restrict client writes to admins only.
     match /wallets/{userId} {
-      allow read, write: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if isAdmin() || (
+        isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.data.balance >= 0
+      );
     }
 
     match /wallet_transactions/{txId} {
       allow read: if isSignedIn() && (resource.data.user_id == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() && request.resource.data.user_id == request.auth.uid;
+      allow create: if isSignedIn() &&
+        request.resource.data.user_id == request.auth.uid &&
+        request.resource.data.amount > 0;
     }
 
     // DRIVER PAYOUT REQUESTS
@@ -156,7 +188,9 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource.data.driver_id == request.auth.uid || isAdmin());
       allow create: if isSignedIn() &&
         request.resource.data.driver_id == request.auth.uid &&
-        request.resource.data.status == 'pending';
+        request.resource.data.status == 'pending' &&
+        request.resource.data.amount >= 500 &&
+        request.resource.data.account_number.matches('^\\d{10}$');
       allow update: if isAdmin();
     }
   }

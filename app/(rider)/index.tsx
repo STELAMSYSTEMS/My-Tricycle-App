@@ -3,13 +3,13 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ActivityIndicator,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/hooks/useAuth';
 import { useLocation } from '../../src/hooks/useLocation';
@@ -17,7 +17,7 @@ import { useNearbyDrivers } from '../../src/hooks/useNearbyDrivers';
 import { MapCanvas } from '../../src/components/MapCanvas';
 import { DraggableBottomSheet } from '../../src/components/DraggableBottomSheet';
 import { FareBreakdownCard } from '../../src/components/FareBreakdownCard';
-import { RiderSideDrawer } from '../../src/components/RiderSideDrawer';
+import { DrawerMenuButton, useRiderDrawer } from '../../src/components/RiderDrawerContext';
 import { ErrorBanner } from '../../src/components/StateViews';
 import {
   estimateRoute,
@@ -25,14 +25,31 @@ import {
   reverseGeocodeDetails,
 } from '../../src/services/geocodingService';
 import {
-  estimateFare,
+  DEFAULT_FARE_RULE,
+  getActiveFareRule,
   getActiveRideForUser,
   requestRide,
 } from '../../src/services/rideService';
-import { formatCurrency } from '../../src/lib/geo';
+import { getOrCreateWallet } from '../../src/services/walletService';
+import { listFavoriteDrivers } from '../../src/services/favoriteDriverService';
+import {
+  computeLocalFareEstimate,
+  estimateFallbackDurationMin,
+  estimatePickupEtaMin,
+  formatCurrency,
+  getOfferStrength,
+  haversineKm,
+  isNightHours,
+} from '../../src/lib/geo';
 import { getSuggestedLandmarks } from '../../src/lib/landmarks';
 import { COLORS, RADII, SPACING } from '../../src/lib/theme';
-import type { FareEstimateResult, PaymentMethod, Ride, RideMode } from '../../src/types/database';
+import type {
+  FareEstimateResult,
+  FareRule,
+  PaymentMethod,
+  Ride,
+  RideMode,
+} from '../../src/types/database';
 import {
   RIDE_MODE_META,
   WEEKDAY_OPTIONS,
@@ -42,6 +59,46 @@ import {
 } from '../../src/types/ride';
 
 const BRAND_GREEN = '#0E8A54';
+
+interface SavedShortcut {
+  id: 'home' | 'work' | 'school';
+  label: string;
+  icon: 'home-outline' | 'briefcase-outline' | 'school-outline';
+  place: PlaceSelection;
+}
+
+const DEFAULT_SHORTCUTS: SavedShortcut[] = [
+  {
+    id: 'home',
+    label: 'Home',
+    icon: 'home-outline',
+    place: {
+      address: 'Ugbor Junction, GRA, Benin City, Edo State, Nigeria',
+      latitude: 6.2787,
+      longitude: 5.6059,
+    },
+  },
+  {
+    id: 'work',
+    label: 'Work',
+    icon: 'briefcase-outline',
+    place: {
+      address: 'Ring Road (Oba Ovonramwen Square), Oredo, Benin City, Edo State, Nigeria',
+      latitude: 6.335,
+      longitude: 5.6275,
+    },
+  },
+  {
+    id: 'school',
+    label: 'School',
+    icon: 'school-outline',
+    place: {
+      address: 'University of Benin Main Gate, Ugbowo, Benin City, Edo State, Nigeria',
+      latitude: 6.3988,
+      longitude: 5.6119,
+    },
+  },
+];
 
 export default function RiderHomeScreen() {
   const router = useRouter();
@@ -53,18 +110,26 @@ export default function RiderHomeScreen() {
     useCurrentGps?: string;
     pickOnMapTarget?: string;
     selectionTs?: string;
+    mode?: string;
+    openSchedule?: string;
+    drawerActionTs?: string;
   }>();
 
   const { user } = useAuth();
+  const { registerBookActions } = useRiderDrawer();
   const location = useLocation();
   const { drivers: nearbyDrivers } = useNearbyDrivers(location.coords, 5);
 
   const [activeRide, setActiveRide] = useState<Ride | null>(null);
+  const [fareRule, setFareRule] = useState<FareRule>(DEFAULT_FARE_RULE);
+  const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  const [favoriteDriverIds, setFavoriteDriverIds] = useState<Set<string>>(new Set());
+
   const [pickup, setPickup] = useState<PlaceSelection | null>(null);
   const [isCustomPickup, setIsCustomPickup] = useState(false);
   const [locatingPickup, setLocatingPickup] = useState(false);
-
   const [dropoff, setDropoff] = useState<PlaceSelection | null>(null);
+
   const [passengerCount, setPassengerCount] = useState(1);
   const [rideMode, setRideMode] = useState<RideMode>('charter');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -80,31 +145,89 @@ export default function RiderHomeScreen() {
   const [schedulePreset, setSchedulePreset] = useState<'30m' | '1h' | 'tmrw'>('tmrw');
   const [repeatDays, setRepeatDays] = useState<string[]>([]);
 
+  // Map / UI state
   const [pickMode, setPickMode] = useState<'pickup' | 'dropoff' | null>(null);
   const [pinCoords, setPinCoords] = useState<Coordinates>(location.coords);
   const lastProcessedTsRef = useRef<string>('');
+  const [sheetSnapTarget, setSheetSnapTarget] = useState<number | null>(null);
+  const [sheetSnapTrigger, setSheetSnapTrigger] = useState(0);
 
   const [routeEstimate, setRouteEstimate] = useState<RouteEstimate | null>(null);
-  const [fareEstimate, setFareEstimate] = useState<FareEstimateResult | null>(null);
+  const [isFallbackRoute, setIsFallbackRoute] = useState(false);
   const [calculating, setCalculating] = useState(false);
   const [booking, setBooking] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastDrawerTsRef = useRef<string>('');
+
+  // Register drawer actions so side menu works from any rider screen
+  useEffect(() => {
+    registerBookActions({
+      onSelectMode: (mode) => setRideMode(mode),
+      onOpenSchedule: () => {
+        setIsScheduled(true);
+        setSheetSnapTarget(2);
+        setSheetSnapTrigger((n) => n + 1);
+      },
+    });
+  }, [registerBookActions]);
+
+  // Also apply drawer route params when navigated back from another tab
+  useEffect(() => {
+    const ts = routeParams.drawerActionTs;
+    if (!ts || ts === lastDrawerTsRef.current) return;
+    lastDrawerTsRef.current = ts;
+    if (
+      routeParams.mode === 'charter' ||
+      routeParams.mode === 'shared' ||
+      routeParams.mode === 'delivery'
+    ) {
+      setRideMode(routeParams.mode);
+    }
+    if (routeParams.openSchedule === '1') {
+      setIsScheduled(true);
+      setSheetSnapTarget(2);
+      setSheetSnapTrigger((n) => n + 1);
+    }
+  }, [routeParams.drawerActionTs, routeParams.mode, routeParams.openSchedule]);
 
   const suggestedLandmarks = useMemo(
     () => getSuggestedLandmarks(location.coords, 8),
     [location.coords.latitude, location.coords.longitude]
   );
 
-  // Check if rider already has an active ride
+  // Load active ride, fare rule, wallet balance, and favorite drivers
+  useEffect(() => {
+    getActiveFareRule()
+      .then((rule) => setFareRule(rule))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     if (!user?.id) return;
     getActiveRideForUser(user.id, 'rider')
       .then((ride) => setActiveRide(ride))
       .catch(() => {});
+    getOrCreateWallet(user.id)
+      .then((w) => setWalletBalance(w.balance))
+      .catch(() => {});
+    listFavoriteDrivers(user.id)
+      .then((list) => setFavoriteDriverIds(new Set(list.map((f) => f.driver_id))))
+      .catch(() => {});
   }, [user?.id]);
 
-  // Populate pickup with current GPS location by default (until user picks a custom pickup)
+  // Nearest-driver ETA & Favorite Driver online indicator
+  const nearestEtaMin = useMemo(() => {
+    if (nearbyDrivers.length === 0) return null;
+    const closest = nearbyDrivers[0];
+    return estimatePickupEtaMin(closest.distance_km);
+  }, [nearbyDrivers]);
+
+  const favoriteOnlineCount = useMemo(() => {
+    if (favoriteDriverIds.size === 0 || nearbyDrivers.length === 0) return 0;
+    return nearbyDrivers.filter((d) => favoriteDriverIds.has(d.user_id)).length;
+  }, [favoriteDriverIds, nearbyDrivers]);
+
+  // Populate pickup with current GPS location by default
   const syncPickupToCoords = useCallback(async (coords: Coordinates) => {
     setLocatingPickup(true);
     setPickup((prev) => ({
@@ -123,6 +246,17 @@ export default function RiderHomeScreen() {
       setLocatingPickup(false);
     }
   }, []);
+
+  // Trigger progressive disclosure when a destination is selected or cleared
+  useEffect(() => {
+    if (dropoff) {
+      setSheetSnapTarget(2); // Expand to reveal live pricing & controls
+      setSheetSnapTrigger((n) => n + 1);
+    } else {
+      setSheetSnapTarget(1); // Return to compact mid height
+      setSheetSnapTrigger((n) => n + 1);
+    }
+  }, [Boolean(dropoff)]);
 
   // Apply location selection returned via Expo Router params from /(rider)/select-location
   useEffect(() => {
@@ -214,12 +348,21 @@ export default function RiderHomeScreen() {
     await syncPickupToCoords(target);
   }, [location, syncPickupToCoords]);
 
-  // Recompute route & verified fare whenever pickup, dropoff, passengerCount, or rideMode changes
+  const handleSwapLocations = () => {
+    if (!pickup || !dropoff) return;
+    const prevPickup = pickup;
+    const prevDropoff = dropoff;
+    setIsCustomPickup(true);
+    setPickup(prevDropoff);
+    setDropoff(prevPickup);
+  };
+
+  // Compute route with graceful offline Haversine fallback
   useEffect(() => {
     if (!pickup || !dropoff) {
       setRouteEstimate(null);
-      setFareEstimate(null);
       setOfferedFare(null);
+      setIsFallbackRoute(false);
       return;
     }
 
@@ -233,23 +376,26 @@ export default function RiderHomeScreen() {
           { latitude: pickup.latitude, longitude: pickup.longitude },
           { latitude: dropoff.latitude, longitude: dropoff.longitude }
         );
-        if (cancelled) return;
-        setRouteEstimate(route);
-
-        const fare = await estimateFare(
-          route.distanceKm,
-          route.durationMin,
-          passengerCount,
-          undefined,
-          rideMode
-        );
         if (!cancelled) {
-          setFareEstimate(fare);
-          setOfferedFare(fare.total_fare);
+          setRouteEstimate(route);
+          setIsFallbackRoute(false);
         }
-      } catch (err) {
+      } catch {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Unable to calculate fare');
+          const straight = haversineKm(
+            { latitude: pickup.latitude, longitude: pickup.longitude },
+            { latitude: dropoff.latitude, longitude: dropoff.longitude }
+          );
+          const distKm = Math.max(0.3, Number((straight * 1.2).toFixed(2)));
+          setRouteEstimate({
+            distanceKm: distKm,
+            durationMin: estimateFallbackDurationMin(distKm),
+            polyline: [
+              { latitude: pickup.latitude, longitude: pickup.longitude },
+              { latitude: dropoff.latitude, longitude: dropoff.longitude },
+            ],
+          });
+          setIsFallbackRoute(true);
         }
       } finally {
         if (!cancelled) setCalculating(false);
@@ -259,14 +405,61 @@ export default function RiderHomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [
-    pickup?.latitude,
-    pickup?.longitude,
-    dropoff?.latitude,
-    dropoff?.longitude,
-    passengerCount,
-    rideMode,
-  ]);
+  }, [pickup?.latitude, pickup?.longitude, dropoff?.latitude, dropoff?.longitude]);
+
+  // Compute live prices for ALL 3 modes in parallel (Drop / Along / Send)
+  const modeQuotes = useMemo<Record<RideMode, FareEstimateResult> | null>(() => {
+    if (!routeEstimate) return null;
+    const night = isNightHours();
+    return {
+      charter: computeLocalFareEstimate(
+        fareRule,
+        routeEstimate.distanceKm,
+        routeEstimate.durationMin,
+        passengerCount,
+        night,
+        'charter'
+      ),
+      shared: computeLocalFareEstimate(
+        fareRule,
+        routeEstimate.distanceKm,
+        routeEstimate.durationMin,
+        passengerCount,
+        night,
+        'shared'
+      ),
+      delivery: computeLocalFareEstimate(
+        fareRule,
+        routeEstimate.distanceKm,
+        routeEstimate.durationMin,
+        1,
+        night,
+        'delivery'
+      ),
+    };
+  }, [routeEstimate, fareRule, passengerCount]);
+
+  const fareEstimate = modeQuotes ? modeQuotes[rideMode] : null;
+
+  // Reset offered fare whenever suggested fare changes
+  useEffect(() => {
+    if (fareEstimate) {
+      setOfferedFare(fareEstimate.total_fare);
+    }
+  }, [fareEstimate?.total_fare, rideMode]);
+
+  const activeTotalFare = offeredFare ?? fareEstimate?.total_fare ?? 0;
+
+  const offerStrength = useMemo(() => {
+    if (!fareEstimate) return null;
+    return getOfferStrength(activeTotalFare, fareEstimate.total_fare);
+  }, [activeTotalFare, fareEstimate]);
+
+  const hasInsufficientWallet =
+    paymentMethod === 'wallet' &&
+    fareEstimate !== null &&
+    walletBalance !== null &&
+    walletBalance < activeTotalFare;
 
   const confirmPinSelection = async () => {
     if (!pickMode) return;
@@ -313,9 +506,13 @@ export default function RiderHomeScreen() {
   };
 
   const handleRequestRide = async () => {
-    if (!pickup || !dropoff || !routeEstimate) return;
+    if (!pickup || !dropoff || !routeEstimate || !fareEstimate) return;
     if (rideMode === 'delivery' && !packageNote.trim()) {
       setError('Please describe the package or errand item to send.');
+      return;
+    }
+    if (hasInsufficientWallet) {
+      setError('Insufficient wallet balance. Top up your wallet or switch to Cash/Transfer.');
       return;
     }
     setBooking(true);
@@ -332,7 +529,7 @@ export default function RiderHomeScreen() {
         durationMin: routeEstimate.durationMin,
         passengerCount,
         rideMode,
-        offeredFare: offeredFare ?? fareEstimate?.total_fare,
+        offeredFare: activeTotalFare,
         packageNote: rideMode === 'delivery' ? packageNote : null,
         recipientName: rideMode === 'delivery' ? recipientName : null,
         recipientPhone: rideMode === 'delivery' ? recipientPhone : null,
@@ -349,11 +546,100 @@ export default function RiderHomeScreen() {
     }
   };
 
-  const pickupDisplayText = locatingPickup && !pickup
-    ? 'Detecting current location...'
-    : pickup
-      ? pickup.address
-      : 'Current location';
+  const pickupDisplayText =
+    locatingPickup && !pickup
+      ? 'Detecting current location...'
+      : pickup
+        ? pickup.address
+        : 'Current location';
+
+  // Sticky Pinned Footer (always visible inside DraggableBottomSheet)
+  const stickyFooter = (
+    <View style={styles.stickyFooter}>
+      {dropoff && (
+        <View style={styles.payRow}>
+          {(
+            [
+              { key: 'cash', label: 'Cash', icon: 'cash-outline' as const },
+              {
+                key: 'wallet',
+                label:
+                  walletBalance !== null
+                    ? `Wallet • ${formatCurrency(walletBalance)}`
+                    : 'Wallet',
+                icon: 'wallet-outline' as const,
+              },
+              { key: 'transfer', label: 'Transfer', icon: 'swap-horizontal-outline' as const },
+            ] as const
+          ).map((opt) => {
+            const active = paymentMethod === opt.key;
+            return (
+              <Pressable
+                key={opt.key}
+                style={[styles.payChip, active && styles.payChipActive]}
+                onPress={() => setPaymentMethod(opt.key)}
+              >
+                <Ionicons
+                  name={opt.icon}
+                  size={14}
+                  color={active ? BRAND_GREEN : '#6B7280'}
+                />
+                <Text
+                  style={[styles.payChipText, active && styles.payChipTextActive]}
+                  numberOfLines={1}
+                >
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+
+      {hasInsufficientWallet && (
+        <Pressable
+          style={styles.lowBalanceBanner}
+          onPress={() => router.push('/(rider)/profile')}
+        >
+          <Ionicons name="alert-circle" size={16} color={COLORS.danger} />
+          <Text style={styles.lowBalanceText}>
+            Balance below {formatCurrency(activeTotalFare)} — Tap to top up
+          </Text>
+          <Ionicons name="chevron-forward" size={15} color={COLORS.danger} />
+        </Pressable>
+      )}
+
+      <Pressable
+        style={({ pressed }) => [
+          styles.bookBtn,
+          (!pickup || !dropoff || !fareEstimate || booking || hasInsufficientWallet) &&
+            styles.bookBtnDisabled,
+          pressed && styles.bookBtnPressed,
+        ]}
+        disabled={!pickup || !dropoff || !fareEstimate || booking || hasInsufficientWallet}
+        onPress={() => {
+          if (!dropoff) {
+            openLocationSearch('dropoff');
+            return;
+          }
+          void handleRequestRide();
+        }}
+      >
+        {booking ? (
+          <ActivityIndicator color={COLORS.white} />
+        ) : (
+          <View style={styles.bookBtnInner}>
+            <Text style={styles.bookBtnText}>
+              {fareEstimate
+                ? `Request ${RIDE_MODE_META[rideMode].shortLabel} • ${formatCurrency(activeTotalFare)}`
+                : 'Select Destination to Ride'}
+            </Text>
+            <Ionicons name="arrow-forward" size={18} color={COLORS.white} />
+          </View>
+        )}
+      </Pressable>
+    </View>
+  );
 
   return (
     <SafeAreaView style={styles.container}>
@@ -370,19 +656,13 @@ export default function RiderHomeScreen() {
 
         <View style={styles.topOverlay}>
           <View style={styles.topNavRow}>
-            <Pressable
-              style={({ pressed }) => [styles.menuBtn, pressed && styles.menuBtnPressed]}
-              onPress={() => setDrawerOpen(true)}
-              hitSlop={8}
-              accessibilityLabel="Open navigation menu"
-            >
-              <Ionicons name="menu" size={22} color="#111827" />
-            </Pressable>
+            <DrawerMenuButton variant="floating" />
 
             <View style={styles.nearbyPill}>
               <View style={styles.liveDot} />
               <Text style={styles.nearbyPillText}>
-                {nearbyDrivers.length} online {nearbyDrivers.length === 1 ? 'keke' : 'kekes'} nearby
+                {nearbyDrivers.length} online
+                {nearestEtaMin !== null ? ` • ~${nearestEtaMin} min away` : ' kekes nearby'}
               </Text>
             </View>
           </View>
@@ -399,9 +679,23 @@ export default function RiderHomeScreen() {
           )}
 
           {location.error && (
-            <ErrorBanner message={location.error} onRetry={() => void location.requestAndFetch()} />
+            <ErrorBanner
+              message={location.error}
+              onRetry={() => void location.requestAndFetch()}
+            />
           )}
         </View>
+
+        {/* Floating Recenter GPS FAB */}
+        {!pickMode && (
+          <Pressable
+            style={({ pressed }) => [styles.recenterFab, pressed && styles.menuBtnPressed]}
+            onPress={() => void handleResetToCurrentLocation()}
+            accessibilityLabel="Recenter to my GPS location"
+          >
+            <Ionicons name="locate" size={20} color={BRAND_GREEN} />
+          </Pressable>
+        )}
       </View>
 
       {pickMode ? (
@@ -419,13 +713,26 @@ export default function RiderHomeScreen() {
           </View>
         </View>
       ) : (
-        <DraggableBottomSheet initialRatio={0.46} minRatio={0.22} maxRatio={0.88}>
-          {/* Modern Sheet Header */}
+        <DraggableBottomSheet
+          initialRatio={0.42}
+          minRatio={0.22}
+          maxRatio={0.88}
+          requestedSnapIndex={sheetSnapTarget}
+          snapTrigger={sheetSnapTrigger}
+          footer={stickyFooter}
+        >
+          {/* Sheet Header */}
           <View style={styles.sheetHeader}>
             <View>
               <Text style={styles.sheetTitle}>Where to?</Text>
               <Text style={styles.sheetSubtitle}>
-                {isCustomPickup ? 'Custom pickup selected' : 'Using your current GPS location'}
+                {dropoff && routeEstimate
+                  ? `${routeEstimate.distanceKm.toFixed(1)} km • ~${routeEstimate.durationMin} min${
+                      isFallbackRoute ? ' (Estimated)' : ''
+                    }`
+                  : isCustomPickup
+                    ? 'Custom pickup selected'
+                    : 'Using your live GPS location'}
               </Text>
             </View>
             <Pressable
@@ -433,50 +740,25 @@ export default function RiderHomeScreen() {
               onPress={() => void handleResetToCurrentLocation()}
               hitSlop={8}
             >
-              <Ionicons name="locate" size={15} color={BRAND_GREEN} />
+              <Ionicons name="locate" size={14} color={BRAND_GREEN} />
               <Text style={styles.gpsChipText}>My GPS</Text>
             </Pressable>
           </View>
 
           {error && <ErrorBanner message={error} />}
 
-          {/* Ride Mode Switcher: Drop (Charter) vs Along (Shared) vs Send (Parcel) */}
-          <View style={styles.modeSwitchRow}>
-            {(['charter', 'shared', 'delivery'] as RideMode[]).map((mode) => {
-              const active = rideMode === mode;
-              const meta = RIDE_MODE_META[mode];
-              return (
-                <Pressable
-                  key={mode}
-                  style={[styles.modeCard, active && styles.modeCardActive]}
-                  onPress={() => setRideMode(mode)}
-                >
-                  <View style={styles.modeCardTop}>
-                    <View
-                      style={[
-                        styles.modeIconWrap,
-                        active ? styles.modeIconWrapActive : styles.modeIconWrapIdle,
-                      ]}
-                    >
-                      <Ionicons
-                        name={meta.icon}
-                        size={16}
-                        color={active ? COLORS.white : BRAND_GREEN}
-                      />
-                    </View>
-                    <Text style={[styles.modeCardTitle, active && styles.modeCardTitleActive]}>
-                      {meta.shortLabel}
-                    </Text>
-                  </View>
-                  <Text style={styles.modeCardSub} numberOfLines={1}>
-                    {meta.subtitle}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          {/* Favorite Drivers Online Trust Banner */}
+          {favoriteOnlineCount > 0 && (
+            <View style={styles.favOnlineBanner}>
+              <Ionicons name="heart" size={14} color={COLORS.danger} />
+              <Text style={styles.favOnlineText}>
+                {favoriteOnlineCount} of your favorite{' '}
+                {favoriteOnlineCount === 1 ? 'driver is' : 'drivers are'} online nearby
+              </Text>
+            </View>
+          )}
 
-          {/* Connected Pickup & Drop-off Timeline Card */}
+          {/* Connected Pickup & Drop-off Timeline Card with Swap (⇅) */}
           <View style={styles.routeCard}>
             <View style={styles.timelineCol}>
               <View style={styles.pickupDotOuter}>
@@ -502,7 +784,7 @@ export default function RiderHomeScreen() {
                 {locatingPickup ? (
                   <ActivityIndicator size="small" color={BRAND_GREEN} />
                 ) : (
-                  <Ionicons name="create-outline" size={18} color={COLORS.textMuted} />
+                  <Ionicons name="create-outline" size={17} color={COLORS.textMuted} />
                 )}
               </Pressable>
 
@@ -534,328 +816,336 @@ export default function RiderHomeScreen() {
                 )}
               </Pressable>
             </View>
-          </View>
 
-          {/* Quick Local Landmarks & Junctions */}
-          <View style={styles.landmarksSection}>
-            <Text style={styles.landmarksLabel}>QUICK LANDMARKS</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.landmarksScroll}
-            >
-              {suggestedLandmarks.map((landmark) => {
-                const isSelected = dropoff?.address === landmark.address;
-                const iconName =
-                  landmark.category === 'market'
-                    ? 'basket-outline'
-                    : landmark.category === 'campus'
-                      ? 'school-outline'
-                      : landmark.category === 'hub'
-                        ? 'compass-outline'
-                        : 'pin-outline';
-                return (
-                  <Pressable
-                    key={landmark.id}
-                    style={[
-                      styles.landmarkChip,
-                      isSelected && styles.landmarkChipActive,
-                    ]}
-                    onPress={() =>
-                      setDropoff({
-                        address: landmark.address,
-                        latitude: landmark.latitude,
-                        longitude: landmark.longitude,
-                      })
-                    }
-                  >
-                    <Ionicons
-                      name={iconName}
-                      size={14}
-                      color={isSelected ? COLORS.white : BRAND_GREEN}
-                    />
-                    <Text
-                      style={[
-                        styles.landmarkChipText,
-                        isSelected && styles.landmarkChipTextActive,
-                      ]}
-                    >
-                      {landmark.shortName}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
-
-          {/* Passenger Selector OR Keke Send Package Details */}
-          {rideMode === 'delivery' ? (
-            <View style={styles.packageCard}>
-              <Text style={styles.packageTitle}>📦 Package / Errand Details</Text>
-              <TextInput
-                value={packageNote}
-                onChangeText={setPackageNote}
-                placeholder="What are you sending? (e.g., food pack, medicine, keys)"
-                placeholderTextColor="#9CA3AF"
-                style={styles.packageInput}
-              />
-              <View style={styles.packageRow}>
-                <TextInput
-                  value={recipientName}
-                  onChangeText={setRecipientName}
-                  placeholder="Recipient name"
-                  placeholderTextColor="#9CA3AF"
-                  style={[styles.packageInput, styles.packageHalf]}
-                />
-                <TextInput
-                  value={recipientPhone}
-                  onChangeText={setRecipientPhone}
-                  placeholder="Recipient phone"
-                  placeholderTextColor="#9CA3AF"
-                  keyboardType="phone-pad"
-                  style={[styles.packageInput, styles.packageHalf]}
-                />
-              </View>
-            </View>
-          ) : (
-            <View style={styles.paxCard}>
-              <View style={styles.paxLeft}>
-                <View style={styles.paxIconCircle}>
-                  <Ionicons name="people-outline" size={18} color={BRAND_GREEN} />
-                </View>
-                <View>
-                  <Text style={styles.paxTitle}>
-                    {rideMode === 'shared' ? 'Seats Needed' : 'Passengers'}
-                  </Text>
-                  <Text style={styles.paxSub}>
-                    {rideMode === 'shared'
-                      ? 'Share keke & pay per seat'
-                      : 'Standard keke fits up to 4'}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.paxSegment}>
-                {[1, 2, 3, 4].map((count) => {
-                  const active = passengerCount === count;
-                  return (
-                    <Pressable
-                      key={count}
-                      style={[styles.paxBtn, active && styles.paxBtnActive]}
-                      onPress={() => setPassengerCount(count)}
-                    >
-                      <Text style={[styles.paxBtnText, active && styles.paxBtnTextActive]}>
-                        {count}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-          )}
-
-          {/* Schedule / Repeat Commute */}
-          <View style={styles.scheduleCard}>
-            <View style={styles.scheduleTop}>
-              <View style={styles.scheduleLeft}>
-                <Ionicons name="calendar-outline" size={17} color={BRAND_GREEN} />
-                <Text style={styles.scheduleTitle}>Pickup Time</Text>
-              </View>
-              <View style={styles.scheduleToggle}>
-                <Pressable
-                  style={[styles.schedToggleBtn, !isScheduled && styles.schedToggleActive]}
-                  onPress={() => setIsScheduled(false)}
-                >
-                  <Text
-                    style={[styles.schedToggleText, !isScheduled && styles.schedToggleTextActive]}
-                  >
-                    Now
-                  </Text>
-                </Pressable>
-                <Pressable
-                  style={[styles.schedToggleBtn, isScheduled && styles.schedToggleActive]}
-                  onPress={() => setIsScheduled(true)}
-                >
-                  <Text
-                    style={[styles.schedToggleText, isScheduled && styles.schedToggleTextActive]}
-                  >
-                    Schedule
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
-
-            {isScheduled && (
-              <View style={styles.scheduleBody}>
-                <View style={styles.presetRow}>
-                  {(
-                    [
-                      { key: '30m', label: 'In 30 min' },
-                      { key: '1h', label: 'In 1 hr' },
-                      { key: 'tmrw', label: 'Tmrw 7:30 AM' },
-                    ] as const
-                  ).map((p) => (
-                    <Pressable
-                      key={p.key}
-                      style={[
-                        styles.presetChip,
-                        schedulePreset === p.key && styles.presetChipActive,
-                      ]}
-                      onPress={() => setSchedulePreset(p.key)}
-                    >
-                      <Text
-                        style={[
-                          styles.presetChipText,
-                          schedulePreset === p.key && styles.presetChipTextActive,
-                        ]}
-                      >
-                        {p.label}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-
-                <Text style={styles.repeatLabel}>Repeat commute (optional):</Text>
-                <View style={styles.daysRow}>
-                  {WEEKDAY_OPTIONS.map((day) => {
-                    const active = repeatDays.includes(day);
-                    return (
-                      <Pressable
-                        key={day}
-                        style={[styles.dayChip, active && styles.dayChipActive]}
-                        onPress={() => toggleRepeatDay(day)}
-                      >
-                        <Text style={[styles.dayChipText, active && styles.dayChipTextActive]}>
-                          {day}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
+            {pickup && dropoff && (
+              <Pressable
+                style={styles.swapBtn}
+                onPress={handleSwapLocations}
+                hitSlop={8}
+                accessibilityLabel="Swap pickup and destination"
+              >
+                <Ionicons name="swap-vertical" size={16} color={BRAND_GREEN} />
+              </Pressable>
             )}
           </View>
 
-          {calculating && (
-            <View style={styles.calcRow}>
-              <ActivityIndicator size="small" color={BRAND_GREEN} />
-              <Text style={styles.calcText}>Calculating route & live fare...</Text>
-            </View>
-          )}
-
-          {fareEstimate && routeEstimate && !calculating && (
-            <>
-              <FareBreakdownCard
-                estimate={fareEstimate}
-                distanceKm={routeEstimate.distanceKm}
-                durationMin={routeEstimate.durationMin}
-                passengerCount={passengerCount}
-                rideMode={rideMode}
-                offeredFare={offeredFare}
-              />
-
-              {/* Fare Negotiation ("Make an Offer") */}
-              <View style={styles.offerCard}>
-                <View style={styles.offerHeader}>
-                  <Text style={styles.offerTitle}>Make an Offer</Text>
-                  <Text style={styles.offerHint}>
-                    {offeredFare !== null &&
-                    Math.round(offeredFare) !== Math.round(fareEstimate.total_fare)
-                      ? offeredFare > fareEstimate.total_fare
-                        ? `+${formatCurrency(offeredFare - fareEstimate.total_fare)} above suggested`
-                        : `${formatCurrency(fareEstimate.total_fare - offeredFare)} below suggested`
-                      : 'Adjust fare in ₦50 steps'}
-                  </Text>
-                </View>
-
-                <View style={styles.offerControls}>
-                  <Pressable
-                    style={styles.offerStepBtn}
-                    onPress={() => handleAdjustOffer(-50)}
-                  >
-                    <Text style={styles.offerStepText}>−₦50</Text>
-                  </Pressable>
-
-                  <View style={styles.offerValueBox}>
-                    <Text style={styles.offerValueText}>
-                      {formatCurrency(offeredFare ?? fareEstimate.total_fare)}
-                    </Text>
-                  </View>
-
-                  <Pressable
-                    style={[styles.offerStepBtn, styles.offerStepBtnPlus]}
-                    onPress={() => handleAdjustOffer(50)}
-                  >
-                    <Text style={styles.offerStepTextPlus}>+₦50</Text>
-                  </Pressable>
-                </View>
-              </View>
-            </>
-          )}
-
-          {/* Payment Method Toggle (Cash / Wallet / Transfer) */}
-          <View style={styles.payRow}>
-            {(
-              [
-                { key: 'cash', label: 'Cash', icon: 'cash-outline' },
-                { key: 'wallet', label: 'Wallet', icon: 'wallet-outline' },
-                { key: 'transfer', label: 'Transfer', icon: 'swap-horizontal-outline' },
-              ] as const
-            ).map((opt) => {
-              const active = paymentMethod === opt.key;
+          {/* Ride Mode Switcher WITH LIVE PRICES */}
+          <View style={styles.modeSwitchRow}>
+            {(['charter', 'shared', 'delivery'] as RideMode[]).map((mode) => {
+              const active = rideMode === mode;
+              const meta = RIDE_MODE_META[mode];
+              const livePrice = modeQuotes?.[mode].total_fare;
               return (
                 <Pressable
-                  key={opt.key}
-                  style={[styles.payChip, active && styles.payChipActive]}
-                  onPress={() => setPaymentMethod(opt.key)}
+                  key={mode}
+                  style={[styles.modeCard, active && styles.modeCardActive]}
+                  onPress={() => setRideMode(mode)}
                 >
-                  <Ionicons
-                    name={opt.icon}
-                    size={15}
-                    color={active ? BRAND_GREEN : '#6B7280'}
-                  />
-                  <Text style={[styles.payChipText, active && styles.payChipTextActive]}>
-                    {opt.label}
+                  <View style={styles.modeCardTop}>
+                    <View
+                      style={[
+                        styles.modeIconWrap,
+                        active ? styles.modeIconWrapActive : styles.modeIconWrapIdle,
+                      ]}
+                    >
+                      <Ionicons
+                        name={meta.icon}
+                        size={15}
+                        color={active ? COLORS.white : BRAND_GREEN}
+                      />
+                    </View>
+                    <Text style={[styles.modeCardTitle, active && styles.modeCardTitleActive]}>
+                      {meta.shortLabel}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[
+                      styles.modeCardPrice,
+                      active && styles.modeCardPriceActive,
+                      livePrice === undefined && styles.modeCardSub,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {livePrice !== undefined ? formatCurrency(livePrice) : meta.subtitle}
                   </Text>
                 </Pressable>
               );
             })}
           </View>
 
-          {/* Primary CTA */}
-          <Pressable
-            style={({ pressed }) => [
-              styles.bookBtn,
-              (!pickup || !dropoff || !fareEstimate || booking) && styles.bookBtnDisabled,
-              pressed && styles.bookBtnPressed,
-            ]}
-            disabled={!pickup || !dropoff || !fareEstimate || booking}
-            onPress={() => void handleRequestRide()}
-          >
-            {booking ? (
-              <ActivityIndicator color={COLORS.white} />
-            ) : (
-              <View style={styles.bookBtnInner}>
-                <Text style={styles.bookBtnText}>
-                  {fareEstimate
-                    ? `Request ${RIDE_MODE_META[rideMode].shortLabel} • ${formatCurrency(
-                        offeredFare ?? fareEstimate.total_fare
-                      )}`
-                    : 'Request Tricycle'}
-                </Text>
-                <Ionicons name="arrow-forward" size={18} color={COLORS.white} />
+          {/* IDLE STATE (Progressive Disclosure): Saved Places + Quick Landmarks */}
+          {!dropoff ? (
+            <>
+              <View style={styles.shortcutsRow}>
+                {DEFAULT_SHORTCUTS.map((sc) => (
+                  <Pressable
+                    key={sc.id}
+                    style={styles.shortcutCard}
+                    onPress={() => setDropoff(sc.place)}
+                  >
+                    <View style={styles.shortcutIcon}>
+                      <Ionicons name={sc.icon} size={16} color={BRAND_GREEN} />
+                    </View>
+                    <Text style={styles.shortcutText}>{sc.label}</Text>
+                  </Pressable>
+                ))}
               </View>
-            )}
-          </Pressable>
+
+              <View style={styles.landmarksSection}>
+                <Text style={styles.landmarksLabel}>POPULAR LANDMARKS</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.landmarksScroll}
+                >
+                  {suggestedLandmarks.map((landmark) => {
+                    const iconName =
+                      landmark.category === 'market'
+                        ? 'basket-outline'
+                        : landmark.category === 'campus'
+                          ? 'school-outline'
+                          : landmark.category === 'hub'
+                            ? 'compass-outline'
+                            : 'pin-outline';
+                    return (
+                      <Pressable
+                        key={landmark.id}
+                        style={styles.landmarkChip}
+                        onPress={() =>
+                          setDropoff({
+                            address: landmark.address,
+                            latitude: landmark.latitude,
+                            longitude: landmark.longitude,
+                          })
+                        }
+                      >
+                        <Ionicons name={iconName} size={14} color={BRAND_GREEN} />
+                        <Text style={styles.landmarkChipText}>{landmark.shortName}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            </>
+          ) : (
+            /* QUOTE STATE: Reveal Fare Details, Offer Strength, Passengers/Parcel, Schedule */
+            <>
+              {calculating && (
+                <View style={styles.calcRow}>
+                  <ActivityIndicator size="small" color={BRAND_GREEN} />
+                  <Text style={styles.calcText}>Calculating live route & fares...</Text>
+                </View>
+              )}
+
+              {rideMode === 'delivery' ? (
+                <View style={styles.packageCard}>
+                  <Text style={styles.packageTitle}>📦 Package / Errand Details</Text>
+                  <TextInput
+                    value={packageNote}
+                    onChangeText={setPackageNote}
+                    placeholder="What are you sending? (e.g., food pack, keys)"
+                    placeholderTextColor="#9CA3AF"
+                    style={styles.packageInput}
+                  />
+                  <View style={styles.packageRow}>
+                    <TextInput
+                      value={recipientName}
+                      onChangeText={setRecipientName}
+                      placeholder="Recipient name"
+                      placeholderTextColor="#9CA3AF"
+                      style={[styles.packageInput, styles.packageHalf]}
+                    />
+                    <TextInput
+                      value={recipientPhone}
+                      onChangeText={setRecipientPhone}
+                      placeholder="Recipient phone"
+                      placeholderTextColor="#9CA3AF"
+                      keyboardType="phone-pad"
+                      style={[styles.packageInput, styles.packageHalf]}
+                    />
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.paxCard}>
+                  <View style={styles.paxLeft}>
+                    <View style={styles.paxIconCircle}>
+                      <Ionicons name="people-outline" size={18} color={BRAND_GREEN} />
+                    </View>
+                    <View>
+                      <Text style={styles.paxTitle}>
+                        {rideMode === 'shared' ? 'Seats Needed' : 'Passengers'}
+                      </Text>
+                      <Text style={styles.paxSub}>
+                        {rideMode === 'shared'
+                          ? 'Pay per seat'
+                          : 'Standard keke fits up to 4'}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.paxSegment}>
+                    {[1, 2, 3, 4].map((count) => {
+                      const active = passengerCount === count;
+                      return (
+                        <Pressable
+                          key={count}
+                          style={[styles.paxBtn, active && styles.paxBtnActive]}
+                          onPress={() => setPassengerCount(count)}
+                        >
+                          <Text style={[styles.paxBtnText, active && styles.paxBtnTextActive]}>
+                            {count}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
+
+              {fareEstimate && routeEstimate && !calculating && (
+                <>
+                  {/* Color-coded Make an Offer Negotiation */}
+                  <View style={styles.offerCard}>
+                    <View style={styles.offerHeader}>
+                      <Text style={styles.offerTitle}>Make an Offer</Text>
+                      {offerStrength && (
+                        <View
+                          style={[
+                            styles.strengthBadge,
+                            { backgroundColor: offerStrength.bg },
+                          ]}
+                        >
+                          <Text style={[styles.strengthText, { color: offerStrength.color }]}>
+                            {offerStrength.label}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+
+                    <View style={styles.offerControls}>
+                      <Pressable
+                        style={styles.offerStepBtn}
+                        onPress={() => handleAdjustOffer(-50)}
+                      >
+                        <Text style={styles.offerStepText}>−₦50</Text>
+                      </Pressable>
+
+                      <View style={styles.offerValueBox}>
+                        <Text style={styles.offerValueText}>
+                          {formatCurrency(activeTotalFare)}
+                        </Text>
+                      </View>
+
+                      <Pressable
+                        style={[styles.offerStepBtn, styles.offerStepBtnPlus]}
+                        onPress={() => handleAdjustOffer(50)}
+                      >
+                        <Text style={styles.offerStepTextPlus}>+₦50</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  <FareBreakdownCard
+                    estimate={fareEstimate}
+                    distanceKm={routeEstimate.distanceKm}
+                    durationMin={routeEstimate.durationMin}
+                    passengerCount={passengerCount}
+                    rideMode={rideMode}
+                    offeredFare={offeredFare}
+                  />
+                </>
+              )}
+
+              {/* Schedule / Repeat Commute */}
+              <View style={styles.scheduleCard}>
+                <View style={styles.scheduleTop}>
+                  <View style={styles.scheduleLeft}>
+                    <Ionicons name="calendar-outline" size={17} color={BRAND_GREEN} />
+                    <Text style={styles.scheduleTitle}>Pickup Time</Text>
+                  </View>
+                  <View style={styles.scheduleToggle}>
+                    <Pressable
+                      style={[styles.schedToggleBtn, !isScheduled && styles.schedToggleActive]}
+                      onPress={() => setIsScheduled(false)}
+                    >
+                      <Text
+                        style={[
+                          styles.schedToggleText,
+                          !isScheduled && styles.schedToggleTextActive,
+                        ]}
+                      >
+                        Now
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      style={[styles.schedToggleBtn, isScheduled && styles.schedToggleActive]}
+                      onPress={() => setIsScheduled(true)}
+                    >
+                      <Text
+                        style={[
+                          styles.schedToggleText,
+                          isScheduled && styles.schedToggleTextActive,
+                        ]}
+                      >
+                        Schedule
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                {isScheduled && (
+                  <View style={styles.scheduleBody}>
+                    <View style={styles.presetRow}>
+                      {(
+                        [
+                          { key: '30m', label: 'In 30 min' },
+                          { key: '1h', label: 'In 1 hr' },
+                          { key: 'tmrw', label: 'Tmrw 7:30 AM' },
+                        ] as const
+                      ).map((p) => (
+                        <Pressable
+                          key={p.key}
+                          style={[
+                            styles.presetChip,
+                            schedulePreset === p.key && styles.presetChipActive,
+                          ]}
+                          onPress={() => setSchedulePreset(p.key)}
+                        >
+                          <Text
+                            style={[
+                              styles.presetChipText,
+                              schedulePreset === p.key && styles.presetChipTextActive,
+                            ]}
+                          >
+                            {p.label}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+
+                    <Text style={styles.repeatLabel}>Repeat commute (optional):</Text>
+                    <View style={styles.daysRow}>
+                      {WEEKDAY_OPTIONS.map((day) => {
+                        const active = repeatDays.includes(day);
+                        return (
+                          <Pressable
+                            key={day}
+                            style={[styles.dayChip, active && styles.dayChipActive]}
+                            onPress={() => toggleRepeatDay(day)}
+                          >
+                            <Text style={[styles.dayChipText, active && styles.dayChipTextActive]}>
+                              {day}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+              </View>
+            </>
+          )}
         </DraggableBottomSheet>
       )}
-
-      <RiderSideDrawer
-        visible={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        onSelectMode={(mode) => setRideMode(mode)}
-        onOpenSchedule={() => setIsScheduled(true)}
-      />
     </SafeAreaView>
   );
 }
@@ -888,9 +1178,7 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 4,
   },
-  menuBtnPressed: {
-    opacity: 0.85,
-  },
+  menuBtnPressed: { opacity: 0.85 },
   nearbyPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -923,104 +1211,166 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   activeRideText: { flex: 1, color: COLORS.white, fontWeight: '700', fontSize: 13 },
+  recenterFab: {
+    position: 'absolute',
+    right: 16,
+    top: 72,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    elevation: 4,
+  },
 
-  // Modern Sheet Content
+  // Sheet Header
   sheetHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 4,
   },
-  sheetTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: '#111827',
-    letterSpacing: -0.4,
-  },
-  sheetSubtitle: {
-    fontSize: 12,
-    color: '#6B7280',
-    marginTop: 1,
-  },
+  sheetTitle: { fontSize: 21, fontWeight: '800', color: '#111827', letterSpacing: -0.4 },
+  sheetSubtitle: { fontSize: 12, color: '#6B7280', marginTop: 1 },
   gpsChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     backgroundColor: '#E7F5EE',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: RADII.full,
   },
-  gpsChipText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: BRAND_GREEN,
-  },
+  gpsChipText: { fontSize: 12, fontWeight: '700', color: BRAND_GREEN },
 
-  // Ride Mode Switcher
-  modeSwitchRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  modeCard: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    padding: 10,
-    gap: 4,
-  },
-  modeCardActive: {
-    backgroundColor: '#ECFDF5',
-    borderColor: BRAND_GREEN,
-  },
-  modeCardTop: {
+  favOnlineBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  modeIconWrap: {
-    width: 28,
-    height: 28,
+    gap: 6,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
     borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  favOnlineText: { fontSize: 12, fontWeight: '700', color: '#991B1B' },
+
+  // Route Timeline Card + Swap button
+  routeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    paddingVertical: 4,
+    paddingRight: 10,
+    paddingLeft: 14,
+  },
+  timelineCol: {
+    width: 22,
+    alignItems: 'center',
+    paddingVertical: 16,
+    marginRight: 10,
+  },
+  pickupDotOuter: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#D1FAE5',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  modeIconWrapActive: {
-    backgroundColor: BRAND_GREEN,
+  pickupDotInner: { width: 8, height: 8, borderRadius: 4, backgroundColor: BRAND_GREEN },
+  timelineLine: { flex: 1, width: 2, backgroundColor: '#CBD5E1', marginVertical: 4 },
+  dropoffSquare: { width: 10, height: 10, borderRadius: 3, backgroundColor: COLORS.danger },
+  inputsCol: { flex: 1 },
+  routeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    gap: 8,
   },
-  modeIconWrapIdle: {
-    backgroundColor: '#E7F5EE',
-  },
-  modeCardTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#111827',
-  },
-  modeCardTitleActive: {
-    color: BRAND_GREEN,
-  },
-  modeCardSub: {
-    fontSize: 11,
-    color: '#6B7280',
+  routeRowPressed: { opacity: 0.7 },
+  routeTextWrap: { flex: 1 },
+  routeLabel: { fontSize: 10, fontWeight: '800', color: '#6B7280', letterSpacing: 0.7 },
+  routeValue: { fontSize: 14, fontWeight: '700', color: '#111827', marginTop: 2 },
+  routePlaceholder: { color: '#9CA3AF', fontWeight: '500' },
+  routeDivider: { height: 1, backgroundColor: '#E5E7EB' },
+  swapBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 6,
   },
 
-  // Quick Local Landmarks
-  landmarksSection: {
+  // Mode Switcher with Live Prices
+  modeSwitchRow: { flexDirection: 'row', gap: 8 },
+  modeCard: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#E5E7EB',
+    padding: 9,
+    gap: 4,
+  },
+  modeCardActive: { backgroundColor: '#ECFDF5', borderColor: BRAND_GREEN },
+  modeCardTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  modeIconWrap: {
+    width: 26,
+    height: 26,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeIconWrapActive: { backgroundColor: BRAND_GREEN },
+  modeIconWrapIdle: { backgroundColor: '#E7F5EE' },
+  modeCardTitle: { fontSize: 13, fontWeight: '800', color: '#111827' },
+  modeCardTitleActive: { color: BRAND_GREEN },
+  modeCardPrice: { fontSize: 12, fontWeight: '800', color: '#111827' },
+  modeCardPriceActive: { color: '#065F46' },
+  modeCardSub: { fontSize: 11, fontWeight: '500', color: '#6B7280' },
+
+  // Saved Place Shortcuts (Idle state)
+  shortcutsRow: { flexDirection: 'row', gap: 8 },
+  shortcutCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 12,
+    paddingVertical: 10,
   },
-  landmarksLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#6B7280',
-    letterSpacing: 0.7,
-    marginLeft: 2,
+  shortcutIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: '#E7F5EE',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  landmarksScroll: {
-    gap: 8,
-    paddingVertical: 2,
-  },
+  shortcutText: { fontSize: 13, fontWeight: '700', color: '#111827' },
+
+  // Landmarks
+  landmarksSection: { gap: 6 },
+  landmarksLabel: { fontSize: 10, fontWeight: '800', color: '#6B7280', letterSpacing: 0.7 },
+  landmarksScroll: { gap: 8, paddingVertical: 2 },
   landmarkChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1032,20 +1382,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 7,
   },
-  landmarkChipActive: {
-    backgroundColor: BRAND_GREEN,
-    borderColor: BRAND_GREEN,
-  },
-  landmarkChipText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#1F2937',
-  },
-  landmarkChipTextActive: {
-    color: COLORS.white,
-  },
+  landmarkChipText: { fontSize: 12, fontWeight: '700', color: '#1F2937' },
 
-  // Offer Negotiation Card
+  // Offer Card + Strength Indicator
   offerCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
@@ -1054,26 +1393,11 @@ const styles = StyleSheet.create({
     padding: 12,
     gap: 10,
   },
-  offerHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  offerTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#111827',
-  },
-  offerHint: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: BRAND_GREEN,
-  },
-  offerControls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
+  offerHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  offerTitle: { fontSize: 14, fontWeight: '800', color: '#111827' },
+  strengthBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: RADII.full },
+  strengthText: { fontSize: 10, fontWeight: '800' },
+  offerControls: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   offerStepBtn: {
     paddingHorizontal: 16,
     height: 44,
@@ -1084,20 +1408,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  offerStepBtnPlus: {
-    backgroundColor: '#E7F5EE',
-    borderColor: '#A7F3D0',
-  },
-  offerStepText: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#334155',
-  },
-  offerStepTextPlus: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: BRAND_GREEN,
-  },
+  offerStepBtnPlus: { backgroundColor: '#E7F5EE', borderColor: '#A7F3D0' },
+  offerStepText: { fontSize: 14, fontWeight: '800', color: '#334155' },
+  offerStepTextPlus: { fontSize: 14, fontWeight: '800', color: BRAND_GREEN },
   offerValueBox: {
     flex: 1,
     height: 44,
@@ -1108,93 +1421,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  offerValueText: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#111827',
-  },
+  offerValueText: { fontSize: 18, fontWeight: '800', color: '#111827' },
 
-  // Connected Route Timeline Card
-  routeCard: {
-    flexDirection: 'row',
-    backgroundColor: '#F8FAFC',
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    paddingVertical: 6,
-    paddingRight: 12,
-    paddingLeft: 14,
-  },
-  timelineCol: {
-    width: 22,
-    alignItems: 'center',
-    paddingVertical: 18,
-    marginRight: 10,
-  },
-  pickupDotOuter: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    backgroundColor: '#D1FAE5',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pickupDotInner: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: BRAND_GREEN,
-  },
-  timelineLine: {
-    flex: 1,
-    width: 2,
-    backgroundColor: '#CBD5E1',
-    marginVertical: 4,
-  },
-  dropoffSquare: {
-    width: 10,
-    height: 10,
-    borderRadius: 3,
-    backgroundColor: COLORS.danger,
-  },
-  inputsCol: {
-    flex: 1,
-  },
-  routeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 10,
-    gap: 8,
-  },
-  routeRowPressed: {
-    opacity: 0.7,
-  },
-  routeTextWrap: {
-    flex: 1,
-  },
-  routeLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#6B7280',
-    letterSpacing: 0.7,
-  },
-  routeValue: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#111827',
-    marginTop: 2,
-  },
-  routePlaceholder: {
-    color: '#9CA3AF',
-    fontWeight: '500',
-  },
-  routeDivider: {
-    height: 1,
-    backgroundColor: '#E5E7EB',
-  },
-
-  // Package Delivery Card (Keke Send)
+  // Package & Schedule & Pax
   packageCard: {
     backgroundColor: '#EFF6FF',
     borderRadius: 16,
@@ -1203,18 +1432,9 @@ const styles = StyleSheet.create({
     padding: 12,
     gap: 8,
   },
-  packageTitle: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#1E40AF',
-  },
-  packageRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  packageHalf: {
-    flex: 1,
-  },
+  packageTitle: { fontSize: 13, fontWeight: '800', color: '#1E40AF' },
+  packageRow: { flexDirection: 'row', gap: 8 },
+  packageHalf: { flex: 1 },
   packageInput: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
@@ -1225,114 +1445,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#111827',
   },
-
-  // Schedule / Repeat Commute Card
-  scheduleCard: {
-    backgroundColor: '#F8FAFC',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    padding: 12,
-    gap: 10,
-  },
-  scheduleTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  scheduleLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  scheduleTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#111827',
-  },
-  scheduleToggle: {
-    flexDirection: 'row',
-    backgroundColor: '#E5E7EB',
-    borderRadius: 10,
-    padding: 2,
-  },
-  schedToggleBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 8,
-  },
-  schedToggleActive: {
-    backgroundColor: '#FFFFFF',
-  },
-  schedToggleText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#4B5563',
-  },
-  schedToggleTextActive: {
-    color: BRAND_GREEN,
-  },
-  scheduleBody: {
-    gap: 8,
-  },
-  presetRow: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  presetChip: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    borderRadius: 10,
-    paddingVertical: 7,
-    alignItems: 'center',
-  },
-  presetChipActive: {
-    backgroundColor: '#E7F5EE',
-    borderColor: BRAND_GREEN,
-  },
-  presetChipText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#374151',
-  },
-  presetChipTextActive: {
-    color: BRAND_GREEN,
-  },
-  repeatLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#6B7280',
-  },
-  daysRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 4,
-  },
-  dayChip: {
-    flex: 1,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    alignItems: 'center',
-  },
-  dayChipActive: {
-    backgroundColor: BRAND_GREEN,
-    borderColor: BRAND_GREEN,
-  },
-  dayChipText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#4B5563',
-  },
-  dayChipTextActive: {
-    color: '#FFFFFF',
-  },
-
-  // Passenger Selector
   paxCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1344,11 +1456,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
-  paxLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
+  paxLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   paxIconCircle: {
     width: 36,
     height: 36,
@@ -1357,15 +1465,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  paxTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#111827',
-  },
-  paxSub: {
-    fontSize: 11,
-    color: '#6B7280',
-  },
+  paxTitle: { fontSize: 14, fontWeight: '700', color: '#111827' },
+  paxSub: { fontSize: 11, color: '#6B7280' },
   paxSegment: {
     flexDirection: 'row',
     backgroundColor: '#E5E7EB',
@@ -1380,85 +1481,110 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  paxBtnActive: {
-    backgroundColor: COLORS.white,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  paxBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#4B5563',
-  },
-  paxBtnTextActive: {
-    color: BRAND_GREEN,
-  },
+  paxBtnActive: { backgroundColor: COLORS.white },
+  paxBtnText: { fontSize: 13, fontWeight: '700', color: '#4B5563' },
+  paxBtnTextActive: { color: BRAND_GREEN },
 
-  calcRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    paddingVertical: 6,
+  scheduleCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    padding: 12,
+    gap: 10,
   },
+  scheduleTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  scheduleLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  scheduleTitle: { fontSize: 14, fontWeight: '700', color: '#111827' },
+  scheduleToggle: {
+    flexDirection: 'row',
+    backgroundColor: '#E5E7EB',
+    borderRadius: 10,
+    padding: 2,
+  },
+  schedToggleBtn: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8 },
+  schedToggleActive: { backgroundColor: '#FFFFFF' },
+  schedToggleText: { fontSize: 12, fontWeight: '700', color: '#4B5563' },
+  schedToggleTextActive: { color: BRAND_GREEN },
+  scheduleBody: { gap: 8 },
+  presetRow: { flexDirection: 'row', gap: 6 },
+  presetChip: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 10,
+    paddingVertical: 7,
+    alignItems: 'center',
+  },
+  presetChipActive: { backgroundColor: '#E7F5EE', borderColor: BRAND_GREEN },
+  presetChipText: { fontSize: 11, fontWeight: '700', color: '#374151' },
+  presetChipTextActive: { color: BRAND_GREEN },
+  repeatLabel: { fontSize: 11, fontWeight: '700', color: '#6B7280' },
+  daysRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 4 },
+  dayChip: {
+    flex: 1,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    alignItems: 'center',
+  },
+  dayChipActive: { backgroundColor: BRAND_GREEN, borderColor: BRAND_GREEN },
+  dayChipText: { fontSize: 11, fontWeight: '700', color: '#4B5563' },
+  dayChipTextActive: { color: '#FFFFFF' },
+
+  calcRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, paddingVertical: 4 },
   calcText: { fontSize: 13, color: COLORS.textSecondary },
 
-  // Payment Method Row
-  payRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
+  // Sticky Footer
+  stickyFooter: { gap: 8 },
+  payRow: { flexDirection: 'row', gap: 6 },
   payChip: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 4,
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E5E7EB',
-    borderRadius: 12,
-    paddingVertical: 10,
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
   },
-  payChipActive: {
-    backgroundColor: '#ECFDF5',
-    borderColor: BRAND_GREEN,
+  payChipActive: { backgroundColor: '#ECFDF5', borderColor: BRAND_GREEN },
+  payChipText: { fontSize: 11, fontWeight: '700', color: '#4B5563' },
+  payChipTextActive: { color: BRAND_GREEN },
+  lowBalanceBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: COLORS.dangerLight,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
   },
-  payChipText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#4B5563',
-  },
-  payChipTextActive: {
-    color: BRAND_GREEN,
-  },
-
-  // Primary CTA
+  lowBalanceText: { flex: 1, fontSize: 12, fontWeight: '700', color: COLORS.danger },
   bookBtn: {
     backgroundColor: BRAND_GREEN,
     borderRadius: 14,
-    height: 54,
+    height: 52,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 4,
     shadowColor: BRAND_GREEN,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.22,
     shadowRadius: 8,
     elevation: 4,
   },
-  bookBtnDisabled: { opacity: 0.45, shadowOpacity: 0 },
+  bookBtnDisabled: { opacity: 0.5, shadowOpacity: 0 },
   bookBtnPressed: { opacity: 0.9 },
-  bookBtnInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  bookBtnText: { color: COLORS.white, fontWeight: '800', fontSize: 16 },
+  bookBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  bookBtnText: { color: COLORS.white, fontWeight: '800', fontSize: 15 },
 
-  // Pin Confirmation Bar
+  // Pin Bar
   pinBar: {
     position: 'absolute',
     left: 0,

@@ -3,13 +3,13 @@ import { useRouter } from 'expo-router';
 import {
   ActivityIndicator,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../src/hooks/useAuth';
 import { updateDriverVehicle } from '../../src/services/driverService';
 import { ErrorBanner } from '../../src/components/StateViews';

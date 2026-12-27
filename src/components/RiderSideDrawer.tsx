@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import {
   Animated,
   Dimensions,
@@ -50,6 +50,7 @@ export function RiderSideDrawer({
   onOpenSchedule,
 }: RiderSideDrawerProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const { user, profile, signOut } = useAuth();
   const [walletBalance, setWalletBalance] = useState<number | null>(null);
   const translateX = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
@@ -113,6 +114,10 @@ export function RiderSideDrawer({
     .map((p) => p[0]?.toUpperCase() ?? '')
     .join('');
 
+  const isOnActivity = pathname.includes('/activity');
+  const isOnProfile = pathname.includes('/profile');
+  const isOnBook = !isOnActivity && !isOnProfile;
+
   const primaryItems: MenuItemConfig[] = [
     {
       id: 'book',
@@ -121,7 +126,7 @@ export function RiderSideDrawer({
       icon: 'map',
       iconBg: '#E7F5EE',
       iconColor: BRAND_GREEN,
-      active: true,
+      active: isOnBook,
       onPress: () => handleClose(() => onSelectMode?.('charter')),
     },
     {
@@ -150,6 +155,7 @@ export function RiderSideDrawer({
       icon: 'time',
       iconBg: '#F1F5F9',
       iconColor: '#334155',
+      active: isOnActivity,
       onPress: () => handleClose(() => router.push('/(rider)/activity')),
     },
   ];
@@ -165,6 +171,7 @@ export function RiderSideDrawer({
       icon: 'wallet',
       iconBg: '#ECFDF5',
       iconColor: BRAND_GREEN,
+      active: isOnProfile,
       onPress: () => handleClose(() => router.push('/(rider)/profile')),
     },
     {

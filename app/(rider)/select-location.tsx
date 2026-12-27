@@ -2,6 +2,7 @@ import React from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useLocation } from '../../src/hooks/useLocation';
 import { LocationSearchModal } from '../../src/components/LocationSearchModal';
+import { useRiderDrawer } from '../../src/components/RiderDrawerContext';
 import type { PlaceSelection } from '../../src/types/ride';
 
 export default function SelectLocationScreen() {
@@ -13,6 +14,7 @@ export default function SelectLocationScreen() {
   }>();
 
   const location = useLocation();
+  const { openDrawer } = useRiderDrawer();
   const target: 'pickup' | 'dropoff' = params.target === 'pickup' ? 'pickup' : 'dropoff';
 
   const nearCoords =
@@ -59,6 +61,7 @@ export default function SelectLocationScreen() {
 
   return (
     <LocationSearchModal
+      key={target}
       visible
       asScreen
       title={target === 'pickup' ? 'Set Pickup Location' : 'Where are you going?'}
@@ -69,6 +72,7 @@ export default function SelectLocationScreen() {
       }
       onSelect={handleSelect}
       onPickOnMap={handlePickOnMap}
+      onOpenMenu={openDrawer}
       onClose={() => router.navigate('/(rider)')}
     />
   );

@@ -6,12 +6,12 @@ import {
   Linking,
   Platform,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../../src/hooks/useAuth';
 import { useActiveRide } from '../../../src/hooks/useActiveRide';
 import { useDriverTracking } from '../../../src/hooks/useDriverTracking';
@@ -296,15 +296,6 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
   },
   backText: { fontWeight: '700', color: COLORS.text },
-  panel: {
-    maxHeight: '56%',
-    backgroundColor: COLORS.white,
-    borderTopLeftRadius: RADII.xl,
-    borderTopRightRadius: RADII.xl,
-    borderTopWidth: 1,
-    borderColor: COLORS.border,
-  },
-  panelContent: { padding: SPACING.lg, gap: SPACING.md },
   riderCard: {
     backgroundColor: COLORS.surfaceMuted,
     borderRadius: RADII.md,

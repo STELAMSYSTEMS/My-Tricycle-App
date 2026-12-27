@@ -4,9 +4,11 @@ import {
   computeLocalFareEstimate,
   decodeGooglePolyline,
   estimateFallbackDurationMin,
+  estimatePickupEtaMin,
   formatCurrency,
   formatDistance,
   formatDuration,
+  getOfferStrength,
   haversineKm,
   roundToNearest50,
 } from '../src/lib/geo.ts';
@@ -39,6 +41,14 @@ describe('Geo & Fare helpers', () => {
   it('estimates fallback duration reasonably for local tricycle speed', () => {
     assert.equal(estimateFallbackDurationMin(2), 6);
     assert.equal(estimateFallbackDurationMin(0.05), 2);
+    assert.equal(estimatePickupEtaMin(1), 3);
+    assert.equal(estimatePickupEtaMin(0), 1);
+  });
+
+  it('classifies fare offer strength accurately', () => {
+    assert.equal(getOfferStrength(600, 800).level, 'low');
+    assert.equal(getOfferStrength(800, 800).level, 'fair');
+    assert.equal(getOfferStrength(950, 800).level, 'priority');
   });
 
   it('calculates fare with minimum fare floor and surcharges', () => {

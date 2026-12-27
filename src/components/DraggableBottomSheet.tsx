@@ -12,25 +12,34 @@ import { COLORS, RADII, SPACING } from '../lib/theme';
 
 export interface DraggableBottomSheetProps {
   children: React.ReactNode;
-  /** Initial height ratio of the screen (0..1), defaults to 0.46 */
+  /** Optional sticky footer pinned below the scrollable content */
+  footer?: React.ReactNode;
+  /** Initial height ratio of the screen (0..1), defaults to 0.44 */
   initialRatio?: number;
   /** Minimum collapsed height ratio of the screen, defaults to 0.22 */
   minRatio?: number;
   /** Maximum expanded height ratio of the screen, defaults to 0.88 */
   maxRatio?: number;
+  /** Programmatic snap target index (0 = collapsed, 1 = mid, 2 = expanded) */
+  requestedSnapIndex?: number | null;
+  /** Increment to trigger a programmatic snap */
+  snapTrigger?: number;
 }
 
 export function DraggableBottomSheet({
   children,
-  initialRatio = 0.46,
+  footer,
+  initialRatio = 0.44,
   minRatio = 0.22,
   maxRatio = 0.88,
+  requestedSnapIndex = null,
+  snapTrigger = 0,
 }: DraggableBottomSheetProps) {
   const { height: windowHeight } = useWindowDimensions();
 
   const snapHeights = useMemo(() => {
     const minH = Math.max(150, Math.round(windowHeight * minRatio));
-    const midH = Math.max(minH + 80, Math.round(windowHeight * initialRatio));
+    const midH = Math.max(minH + 90, Math.round(windowHeight * initialRatio));
     const maxH = Math.max(midH + 100, Math.round(windowHeight * maxRatio));
     return { minH, midH, maxH, ordered: [minH, midH, maxH] };
   }, [windowHeight, minRatio, initialRatio, maxRatio]);
@@ -40,7 +49,6 @@ export function DraggableBottomSheet({
   const dragStartHeightRef = useRef(snapHeights.midH);
   const [snapIndex, setSnapIndex] = useState<number>(1);
 
-  // Keep height synced when screen resizes
   useEffect(() => {
     const target = snapHeights.ordered[snapIndex] ?? snapHeights.midH;
     currentHeightRef.current = target;
@@ -60,6 +68,12 @@ export function DraggableBottomSheet({
     }).start();
   };
 
+  // Allow parent screen to smoothly expand/collapse the sheet (progressive disclosure)
+  useEffect(() => {
+    if (snapTrigger === 0 || requestedSnapIndex === null) return;
+    snapToIndex(requestedSnapIndex);
+  }, [snapTrigger, requestedSnapIndex]);
+
   const panResponder = useMemo(
     () =>
       PanResponder.create({
@@ -69,7 +83,6 @@ export function DraggableBottomSheet({
           dragStartHeightRef.current = currentHeightRef.current;
         },
         onPanResponderMove: (_evt, gesture) => {
-          // Dragging up (negative dy) increases height
           const next = Math.max(
             snapHeights.minH,
             Math.min(snapHeights.maxH, dragStartHeightRef.current - gesture.dy)
@@ -80,9 +93,10 @@ export function DraggableBottomSheet({
         onPanResponderRelease: (_evt, gesture) => {
           const h = currentHeightRef.current;
 
-          // Strong flick up or down jumps directly
           if (gesture.vy < -0.5) {
-            const nextUp = snapHeights.ordered.findIndex((s) => s > dragStartHeightRef.current + 10);
+            const nextUp = snapHeights.ordered.findIndex(
+              (s) => s > dragStartHeightRef.current + 10
+            );
             snapToIndex(nextUp === -1 ? snapHeights.ordered.length - 1 : nextUp);
             return;
           }
@@ -96,7 +110,6 @@ export function DraggableBottomSheet({
             return;
           }
 
-          // Otherwise snap to nearest detent
           let closestIdx = 0;
           let minDiff = Infinity;
           snapHeights.ordered.forEach((snap, idx) => {
@@ -113,7 +126,6 @@ export function DraggableBottomSheet({
   );
 
   const handleCycleSnap = () => {
-    // Cycle: mid -> full -> collapsed -> mid
     const next = snapIndex === 1 ? 2 : snapIndex === 2 ? 0 : 1;
     snapToIndex(next);
   };
@@ -139,6 +151,8 @@ export function DraggableBottomSheet({
       >
         {children}
       </ScrollView>
+
+      {footer ? <View style={styles.footer}>{footer}</View> : null}
     </Animated.View>
   );
 }
@@ -159,6 +173,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.1,
     shadowRadius: 12,
     elevation: 10,
+    overflow: 'hidden',
   },
   handleZone: {
     alignItems: 'center',
@@ -181,7 +196,16 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: SPACING.lg,
-    paddingBottom: SPACING.xl,
-    gap: SPACING.sm,
+    paddingBottom: SPACING.lg,
+    gap: 10,
+  },
+  footer: {
+    backgroundColor: COLORS.white,
+    borderTopWidth: 1,
+    borderTopColor: '#EEF2F6',
+    paddingHorizontal: SPACING.lg,
+    paddingTop: 10,
+    paddingBottom: 14,
+    gap: 8,
   },
 });

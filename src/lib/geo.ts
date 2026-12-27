@@ -25,6 +25,47 @@ export function estimateFallbackDurationMin(distanceKm: number): number {
   return Math.max(2, Math.round((safeDist / AVERAGE_TRICYCLE_SPEED_KMH) * 60));
 }
 
+export function estimatePickupEtaMin(distanceKm: number): number {
+  if (!Number.isFinite(distanceKm) || distanceKm <= 0) return 1;
+  return Math.max(1, Math.min(25, Math.ceil((distanceKm / AVERAGE_TRICYCLE_SPEED_KMH) * 60)));
+}
+
+export interface OfferStrength {
+  level: 'low' | 'fair' | 'priority';
+  label: string;
+  color: string;
+  bg: string;
+}
+
+export function getOfferStrength(offeredFare: number, suggestedFare: number): OfferStrength {
+  const safeSuggested = Math.max(50, suggestedFare);
+  const delta = offeredFare - safeSuggested;
+  const ratio = delta / safeSuggested;
+
+  if (delta >= 100 || ratio >= 0.1) {
+    return {
+      level: 'priority',
+      label: 'Priority • Fast driver match',
+      color: '#065F46',
+      bg: '#D1FAE5',
+    };
+  }
+  if (ratio <= -0.15) {
+    return {
+      level: 'low',
+      label: 'Low • Drivers may skip',
+      color: '#991B1B',
+      bg: '#FEE2E2',
+    };
+  }
+  return {
+    level: 'fair',
+    label: 'Fair • Good pickup chance',
+    color: '#92400E',
+    bg: '#FEF3C7',
+  };
+}
+
 export function isNightHours(date: Date = new Date()): boolean {
   const hour = date.getHours();
   return hour >= 22 || hour < 5;

@@ -2,12 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'expo-router';
 import {
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Switch,
   Text,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../src/hooks/useAuth';
 import { useLocation } from '../../src/hooks/useLocation';
 import { useDriverTracking } from '../../src/hooks/useDriverTracking';
@@ -15,12 +15,16 @@ import { useIncomingRequests } from '../../src/hooks/useIncomingRequests';
 import { MapCanvas } from '../../src/components/MapCanvas';
 import { IncomingRequestModal } from '../../src/components/IncomingRequestModal';
 import { ErrorBanner } from '../../src/components/StateViews';
-import { setDriverOnlineStatus } from '../../src/services/driverService';
+import {
+  getDriverEarningsSummary,
+  setDriverOnlineStatus,
+} from '../../src/services/driverService';
 import {
   acceptRide,
   counterOfferRide,
   getActiveRideForUser,
 } from '../../src/services/rideService';
+import { formatCurrency } from '../../src/lib/geo';
 import { COLORS, RADII, SPACING } from '../../src/lib/theme';
 import type { Ride } from '../../src/types/database';
 
@@ -36,6 +40,8 @@ export default function DriverHomeScreen() {
   const [toggling, setToggling] = useState(false);
   const [accepting, setAccepting] = useState(false);
   const [activeRide, setActiveRide] = useState<Ride | null>(null);
+  const [todayEarnings, setTodayEarnings] = useState<number>(0);
+  const [todayTrips, setTodayTrips] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
 
   const tracking = useDriverTracking(user?.id, isOnline);
@@ -50,6 +56,12 @@ export default function DriverHomeScreen() {
     if (!user?.id) return;
     getActiveRideForUser(user.id, 'driver')
       .then((ride) => setActiveRide(ride))
+      .catch(() => {});
+    getDriverEarningsSummary(user.id)
+      .then((summary) => {
+        setTodayEarnings(summary.todayEarnings);
+        setTodayTrips(summary.todayTrips);
+      })
       .catch(() => {});
   }, [user?.id]);
 
@@ -118,6 +130,17 @@ export default function DriverHomeScreen() {
             thumbColor={isOnline ? COLORS.primary : COLORS.textMuted}
           />
         </View>
+
+        <Pressable
+          style={styles.earningsStrip}
+          onPress={() => router.push('/(driver)/earnings')}
+        >
+          <Text style={styles.earningsLabel}>Today&apos;s Earnings</Text>
+          <Text style={styles.earningsValue}>
+            {formatCurrency(todayEarnings)} • {todayTrips}{' '}
+            {todayTrips === 1 ? 'trip' : 'trips'} →
+          </Text>
+        </Pressable>
 
         {!isVerified && (
           <View style={styles.verifyBanner}>
@@ -194,6 +217,17 @@ const styles = StyleSheet.create({
   },
   statusTitle: { fontSize: 18, fontWeight: '800', color: COLORS.text },
   statusSub: { fontSize: 12, color: COLORS.textSecondary, marginTop: 2 },
+  earningsStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: COLORS.primaryLight,
+    borderRadius: RADII.md,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 10,
+  },
+  earningsLabel: { fontSize: 12, fontWeight: '700', color: COLORS.primaryDark },
+  earningsValue: { fontSize: 13, fontWeight: '800', color: COLORS.primaryDark },
   verifyBanner: {
     backgroundColor: COLORS.warningLight,
     padding: SPACING.md,
